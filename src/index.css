@@ -91,7 +91,7 @@ body::before {
   pointer-events: none;
 }
 
-* {
+*, *::before, *::after {
   box-sizing: border-box;
 }
 
@@ -187,70 +187,146 @@ h3 {
 
 /* --- Mobile Responsiveness --- */
 
+/* Base protection against horizontal overflow */
+html, body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+/* Touch scrolling utilities */
+.touch-scroll-row {
+  display: flex;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.touch-scroll-row::-webkit-scrollbar {
+  display: none;
+}
+
+/* Responsive Table Wrapper */
+.table-responsive {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  min-width: 0;
+}
+
 /* Responsive Grids */
-.responsive-grid-2,
-.responsive-grid-3,
-.responsive-grid-4,
-.responsive-grid-5,
 .responsive-grid-6 {
   display: grid;
-  gap: 1.5rem;
+  grid-template-columns: 1fr;
+  gap: 1rem;
 }
 
-/* Desktop Defaults */
-.responsive-grid-2 {
-  grid-template-columns: repeat(2, 1fr);
+@media (min-width: 600px) {
+  .responsive-grid-6 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
 }
 
-.responsive-grid-3 {
-  grid-template-columns: repeat(3, 1fr);
+@media (min-width: 900px) {
+  .responsive-grid-6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
 }
 
-.responsive-grid-4 {
-  grid-template-columns: repeat(4, 1fr);
+@media (min-width: 1200px) {
+  .responsive-grid-6 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
 }
 
 .responsive-grid-5 {
-  grid-template-columns: repeat(5, 1fr);
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
 }
 
-.responsive-grid-6 {
-  grid-template-columns: repeat(6, 1fr);
-}
-
-/* Tablet (max-width: 1024px) */
-@media (max-width: 1024px) {
-  .responsive-grid-4,
-  .responsive-grid-5,
-  .responsive-grid-6 {
-    grid-template-columns: repeat(3, 1fr);
-  }
-
-  .responsive-grid-3 {
-    grid-template-columns: repeat(2, 1fr);
+@media (min-width: 600px) {
+  .responsive-grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
   }
 }
 
-/* Mobile (max-width: 640px) */
-@media (max-width: 640px) {
+@media (min-width: 900px) {
+  .responsive-grid-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+}
 
-  .responsive-grid-2,
-  .responsive-grid-3,
-  .responsive-grid-4,
-  .responsive-grid-5,
-  .responsive-grid-6 {
-    grid-template-columns: 1fr;
-    /* Stack everything */
+@media (min-width: 1200px) {
+  .responsive-grid-5 {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+}
+
+.responsive-grid-4 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 480px) {
+  .responsive-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
-    /* Smaller gap on mobile */
   }
+}
 
+@media (min-width: 1024px) {
+  .responsive-grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+}
+
+.responsive-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 640px) {
+  .responsive-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .responsive-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+}
+
+.responsive-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@media (min-width: 768px) {
+  .responsive-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+}
+
+@media (max-width: 640px) {
   .container {
     padding: 0.75rem;
-    /* Reduce padding */
   }
-
-  /* Force centered alignment for better visuals */
   .text-center-mobile {
     text-align: center !important;
   }
@@ -259,13 +335,18 @@ h3 {
 /* Sidebar Layout */
 .responsive-sidebar-layout {
   display: grid;
-  grid-template-columns: 1fr 350px;
+  grid-template-columns: minmax(0, 1fr) 350px;
   gap: 2rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 @media (max-width: 1024px) {
   .responsive-sidebar-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    min-width: 0;
+    max-width: 100%;
   }
 }
 

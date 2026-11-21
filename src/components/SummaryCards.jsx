@@ -10,24 +10,24 @@ const getValueColor = (value, type) => {
 };
 
 export const Card = ({ title, value, icon: Icon, trend, color, isPercentage, type, subtext, isCurrency = true }) => (
-    <div className="glass-panel" style={{ padding: '1.5rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
-            <div>
-                <h3 style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: 500 }}>{title}</h3>
-                <p style={{ fontSize: '1.5rem', fontWeight: 700, margin: 0, color: getValueColor(value, type) }}>
+    <div className="glass-panel" style={{ padding: '1.25rem', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', boxSizing: 'border-box' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.75rem', gap: '0.5rem' }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+                <h3 style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</h3>
+                <p style={{ fontSize: '1.4rem', fontWeight: 700, margin: 0, color: getValueColor(value, type), wordBreak: 'break-word', lineHeight: 1.2 }}>
                     {isPercentage
                         ? `${value.toFixed(2)}%`
                         : (isCurrency && typeof value === 'number' ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(value) : value)
                     }
                 </p>
-                {subtext && <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>{subtext}</p>}
+                {subtext && <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.35rem', lineHeight: 1.3 }}>{subtext}</div>}
             </div>
-            <div style={{ padding: '0.75rem', borderRadius: '0.75rem', background: `rgba(${color}, 0.1)` }}>
-                <Icon size={24} color={`rgb(${color})`} />
+            <div style={{ padding: '0.6rem', borderRadius: '0.75rem', background: `rgba(${color}, 0.1)`, flexShrink: 0 }}>
+                <Icon size={22} color={`rgb(${color})`} />
             </div>
         </div>
         {trend && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', marginTop: 'auto' }}>
                 <span style={{ color: trend > 0 ? 'var(--success)' : 'var(--danger)' }}>
                     {trend > 0 ? '+' : ''}{trend}%
                 </span>
@@ -153,11 +153,11 @@ const SummaryCards = ({ data = [], manualExpenses = {}, overrideSales, overrideI
     const bankFundBalance = (prevMonthProfit + currentMonthProfit) - customerBalance - lastMonthPaidProfit;
 
     const bankSubtext = isOverall ? (
-        <span style={{ fontSize: '0.675rem', whiteSpace: 'nowrap', display: 'block', textTransform: 'none', lineHeight: '1.4' }}>
+        <span style={{ fontSize: '0.675rem', wordBreak: 'break-word', display: 'block', textTransform: 'none', lineHeight: '1.4' }}>
             All-Time Profits: {formatCurrency(currentMonthProfit)} | Rec: -{formatCurrency(customerBalance)} | Total Paid Profits: -{formatCurrency(lastMonthPaidProfit)}
         </span>
     ) : (
-        <span style={{ fontSize: '0.675rem', whiteSpace: 'nowrap', display: 'block', textTransform: 'none', lineHeight: '1.4' }}>
+        <span style={{ fontSize: '0.675rem', wordBreak: 'break-word', display: 'block', textTransform: 'none', lineHeight: '1.4' }}>
             Profits: ({formatCurrency(prevMonthProfit)} + {formatCurrency(currentMonthProfit)}) | Rec: -{formatCurrency(customerBalance)} | Last Month Paid: -{formatCurrency(lastMonthPaidProfit)}
         </span>
     );

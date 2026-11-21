@@ -81,20 +81,22 @@ const PurchasePendingWidget = ({ purchases = [], supplierPayments = [], selected
                     </span>
                 </div>
                 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', gap: '1rem' }}>
-                    <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 'auto', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: '100px', flex: '1 1 auto' }}>
                         <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.25rem', fontWeight: 500 }}>Purchase Cost</div>
-                        <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#38bdf8' }}>
+                        <div style={{ fontSize: '1.4rem', fontWeight: 700, color: '#38bdf8', lineHeight: 1.2 }}>
                             ₹{totalSpent.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                         </div>
                     </div>
                     
                     <div 
                         style={{ 
-                            textAlign: 'right', cursor: 'pointer', padding: '0.6rem 1rem', 
+                            textAlign: 'right', cursor: 'pointer', padding: '0.5rem 0.75rem', 
                             background: 'rgba(244, 63, 94, 0.1)', borderRadius: '0.5rem', 
                             border: '1px solid rgba(244, 63, 94, 0.3)', transition: 'all 0.2s ease',
-                            boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+                            boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+                            minWidth: '110px',
+                            flex: '1 1 auto'
                         }} 
                         onClick={() => setShowPendingModal(true)}
                         onMouseOver={(e) => {
@@ -106,10 +108,10 @@ const PurchasePendingWidget = ({ purchases = [], supplierPayments = [], selected
                             e.currentTarget.style.transform = 'translateY(0)';
                         }}
                     >
-                        <div style={{ fontSize: '0.75rem', color: '#fca5a5', marginBottom: '0.25rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.25rem', justifyContent: 'flex-end' }}>
+                        <div style={{ fontSize: '0.75rem', color: '#fca5a5', marginBottom: '0.25rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.25rem', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}>
                             Pending Payment <span style={{ fontSize: '1rem', lineHeight: 1 }}>↗</span>
                         </div>
-                        <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#f43f5e', letterSpacing: '0.5px' }}>
+                        <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#f43f5e', letterSpacing: '0.5px', lineHeight: 1.2 }}>
                             ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.balance > 0 ? s.balance : 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                         </div>
                     </div>
@@ -129,7 +131,7 @@ const PurchasePendingWidget = ({ purchases = [], supplierPayments = [], selected
                     <div className="animate-fade-in" style={{
                         background: 'var(--bg-secondary)',
                         borderRadius: '1rem',
-                        width: '100%', maxWidth: '500px',
+                        width: '100%', maxWidth: 'min(500px, 95vw)',
                         border: '1px solid var(--glass-border)',
                         boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
                         display: 'flex', flexDirection: 'column',

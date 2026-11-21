@@ -4,6 +4,12 @@ import { Users, TrendingUp, DollarSign, ArrowUpRight, ArrowDownRight, Award, Clo
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, PieChart, Pie } from 'recharts';
 
 const CustomerInsights = ({ selectedMonth }) => {
+    const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
+    useEffect(() => {
+        const handleResize = () => setIsMobile(window.innerWidth < 768);
+        window.addEventListener('resize', handleResize);
+        return () => window.removeEventListener('resize', handleResize);
+    }, []);
     const [loading, setLoading] = useState(true);
     const [topPerformers, setTopPerformers] = useState([]);
     const [customerStats, setCustomerStats] = useState([]);
@@ -237,7 +243,7 @@ const CustomerInsights = ({ selectedMonth }) => {
             </div>
 
             {/* Detailed Tables */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '1.5rem' }}>
                 {/* Profit Ranking */}
                 <div className="glass-panel" style={{ padding: '0' }}>
                     <div style={{ padding: '1.5rem', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -253,7 +259,7 @@ const CustomerInsights = ({ selectedMonth }) => {
                             />
                         </div>
                     </div>
-                    <div style={{ maxHeight: '450px', overflowY: 'auto', padding: '0.5rem' }}>
+                    <div style={{ maxHeight: '450px', overflowY: 'auto', overflowX: 'auto', padding: '0.5rem' }}>
                         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                             <thead>
                                 <tr style={{ color: 'var(--text-secondary)', fontSize: '0.625rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -314,7 +320,7 @@ const CustomerInsights = ({ selectedMonth }) => {
                             />
                         </div>
                     </div>
-                    <div style={{ maxHeight: '450px', overflowY: 'auto', padding: '0.5rem' }}>
+                    <div style={{ maxHeight: '450px', overflowY: 'auto', overflowX: 'auto', padding: '0.5rem' }}>
                         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                             <thead>
                                 <tr style={{ color: 'var(--text-secondary)', fontSize: '0.625rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>

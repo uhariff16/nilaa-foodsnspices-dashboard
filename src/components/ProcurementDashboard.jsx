@@ -7,22 +7,22 @@ import PurchasePendingWidget from './PurchasePendingWidget';
 
 const COLORS = ['#FCD34D', '#E0E7FF', '#34D399', '#F87171', '#60A5FA', '#A78BFA', '#F471B5'];
 
-const MetricCard = ({ title, value, subtext, icon: Icon, color, iconColor, customIcon, image, CustomElement, ...props }) => (
+const MetricCard = ({ title, value, subtext, icon: Icon, color, iconColor, customIcon, image, CustomElement, isMobile, ...props }) => (
     <div style={{
         background: props.background || 'var(--glass-highlight)',
         borderRadius: '1rem',
-        padding: '1.5rem',
+        padding: isMobile ? '1.25rem' : '1.5rem',
         border: `1px solid ${props.borderColor || 'var(--glass-border)'}`,
         display: 'flex',
         alignItems: 'center', // Center vertically
         justifyContent: 'space-between',
         height: '100%',
-        minHeight: '160px',
+        minHeight: isMobile ? '130px' : '160px',
         position: 'relative' // Ensure relative positioning for absolute children
     }}>
         {CustomElement}
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', flex: 1 }}>
-            <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', fontWeight: 500, marginBottom: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', flex: 1, minWidth: 0 }}>
+            <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', fontWeight: 500, marginBottom: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexWrap: 'wrap', gap: '0.25rem' }}>
                 <span>{title}</span>
                 {/* Title Badge (e.g., Bill Count) */}
                 {props.titleBadge && (
@@ -30,19 +30,21 @@ const MetricCard = ({ title, value, subtext, icon: Icon, color, iconColor, custo
                         fontSize: '0.75rem',
                         background: props.badgeColor || '#ffffff', // Default to bright white
                         color: props.badgeTextColor || '#0f172a', // Dark text
-                        padding: '4px 10px', borderRadius: '20px', fontWeight: 800, // Larger padding/weight
+                        padding: '3px 8px', borderRadius: '20px', fontWeight: 800, // Larger padding/weight
                         marginLeft: '0.5rem',
                         boxShadow: '0 2px 4px rgba(0,0,0,0.2)', // Pop effect
-                        display: 'inline-block', minWidth: '60px', textAlign: 'center'
+                        display: 'inline-block', minWidth: '50px', textAlign: 'center'
                     }}>
                         {props.titleBadge}
                     </span>
                 )}
             </div>
             <div style={{
-                fontSize: '1.875rem', fontWeight: 700,
+                fontSize: isMobile ? '1.5rem' : '1.875rem', fontWeight: 700,
                 color: color || 'var(--text-primary)',
                 marginBottom: '0.5rem',
+                wordBreak: 'break-word',
+                lineHeight: 1.15,
                 ...(props.valueHighlightStyle || {})
             }}>
                 {value}
@@ -53,29 +55,29 @@ const MetricCard = ({ title, value, subtext, icon: Icon, color, iconColor, custo
         </div>
 
         {/* Right Side Icon */}
-        <div style={{ marginLeft: '1rem' }}>
+        <div style={{ marginLeft: isMobile ? '0.5rem' : '1rem', flexShrink: 0 }}>
             {customIcon ? customIcon : (
                 image ? (
                     <div style={{
-                        width: '80px', height: '80px',
+                        width: isMobile ? '56px' : '80px', height: isMobile ? '56px' : '80px',
                         borderRadius: '50%',
                         background: 'linear-gradient(145deg, rgba(255,255,255,0.05), rgba(0,0,0,0.4))', // Glassmorphism circle
                         boxShadow: '0 4px 6px rgba(0,0,0,0.3)',
                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                         border: `1px solid ${color || '#ffffff20'}`, // Use card color for border
                         overflow: 'hidden',
-                        padding: '10px'
+                        padding: isMobile ? '6px' : '10px'
                     }}>
                         <img src={image} alt="icon" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                     </div>
                 ) : (
                     <div style={{
-                        padding: '0.75rem',
+                        padding: isMobile ? '0.5rem' : '0.75rem',
                         background: 'var(--glass-highlight)',
                         borderRadius: '0.75rem',
                         color: iconColor || color || '#9ca3af'
                     }}>
-                        {Icon && <Icon size={24} />}
+                        {Icon && <Icon size={isMobile ? 20 : 24} />}
                     </div>
                 )
             )}
@@ -418,10 +420,7 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
             {/* Top Stats Grid - Compact Cards */}
             {/* 1. FINANCIALS ROW: Material Costs + Total Spend */}
             <h4 style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '0.5rem', fontWeight: 600 }}>FINANCIAL OVERVIEW</h4>
-            <div style={{ 
-                display: 'grid', 
-                gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(auto-fit, minmax(250px, 1fr))', 
-                gap: isMobile ? '0.75rem' : '1.5rem',
+            <div className="responsive-grid-4" style={{ 
                 marginBottom: '1.5rem' 
             }}>
                 {materialGroups.map((group, index) => {
@@ -438,6 +437,7 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                             subtext="" // No subtext needed as we have titleBadge
                             color={cardColor}
                             image={getImageForMaterial(group.name)}
+                            isMobile={isMobile}
                         />
                     );
                 })}
@@ -452,10 +452,7 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
 
             {/* 2. QUANTITY ROW: Material Quantities + Total Quantity (Last) */}
             <h4 style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '0.5rem', fontWeight: 600 }}>QUANTITY BREAKDOWN</h4>
-            <div style={{ 
-                display: 'grid', 
-                gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(auto-fit, minmax(250px, 1fr))', 
-                gap: isMobile ? '0.75rem' : '1.5rem',
+            <div className="responsive-grid-4" style={{ 
                 marginBottom: '1.5rem' 
             }}>
                 {materialGroups.map((group, index) => {
@@ -470,6 +467,7 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                             value={`${group.weight.toLocaleString('en-IN', { maximumFractionDigits: 0 })} kg`}
                             color="#e0f2fe"
                             image={getImageForMaterial(group.name)}
+                            isMobile={isMobile}
                         />
                     );
                 })}
@@ -484,6 +482,7 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                     background="linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(20, 20, 25, 0.6))"
                     borderColor="rgba(52, 211, 153, 0.3)"
                     iconColor="#34D399"
+                    isMobile={isMobile}
                     valueHighlightStyle={{
                         background: 'rgba(0, 0, 0, 0.3)',
                         padding: '4px 12px',
@@ -555,69 +554,72 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                             style={{ padding: '0.3rem 0.6rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', background: 'rgba(0,0,0,0.2)', color: 'white', fontSize: '0.8rem', outline: 'none' }}
                         />
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', padding: '0.5rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.05)', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
-                        <div style={{ cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'supplier', direction: supplierSort.key === 'supplier' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Supplier {supplierSort.key === 'supplier' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
-                        <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'billed', direction: supplierSort.key === 'billed' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Billed {supplierSort.key === 'billed' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
-                        <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'paid', direction: supplierSort.key === 'paid' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Paid {supplierSort.key === 'paid' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
-                        <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'balance', direction: supplierSort.key === 'balance' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Balance {supplierSort.key === 'balance' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
-                    </div>
-                    <div className="custom-scrollbar" style={{ overflowY: 'auto', flex: 1 }}>
-                        {supplierSummary.map(([supplier, stats], index) => (
-                            <div key={index} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
-                                <div 
-                                    style={{
-                                        display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', alignItems: 'center',
-                                        padding: '0.75rem 1rem', gap: '0.5rem', cursor: 'pointer',
-                                        background: expandedSupplier === supplier ? 'rgba(255,255,255,0.05)' : 'transparent',
-                                        transition: 'background 0.2s ease'
-                                    }}
-                                    onClick={() => setExpandedSupplier(expandedSupplier === supplier ? null : supplier)}
-                                >
-                                    <div style={{ minWidth: 0 }}>
-                                        <div style={{ fontWeight: 500, color: 'var(--text-primary)', fontSize: '0.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{supplier}</div>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{stats.count} Bills</div>
-                                    </div>
-                                    <div style={{ fontWeight: 600, color: '#38bdf8', fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.amount.toLocaleString('en-IN')}</div>
-                                    <div style={{ fontWeight: 600, color: '#34D399', fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.paid.toLocaleString('en-IN')}</div>
-                                    <div style={{ fontWeight: 700, color: stats.balance > 0 ? '#f43f5e' : (stats.balance < 0 ? '#34D399' : 'var(--text-secondary)'), fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.balance.toLocaleString('en-IN')}</div>
-                                </div>
-                                
-                                {/* Expanded Payment History */}
-                                {expandedSupplier === supplier && (
-                                    <div style={{ padding: '1rem', background: 'rgba(0,0,0,0.2)', fontSize: '0.8rem' }}>
-                                        <div style={{ marginBottom: '0.5rem', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', justifyContent: 'space-between' }}>
-                                            <span>Payment History</span>
-                                            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{stats.payments.length} Records</span>
+                    <div style={{ overflowX: 'auto', display: 'flex', flexDirection: 'column', flex: 1 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', padding: '0.5rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.05)', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', minWidth: isMobile ? '460px' : 'auto' }}>
+                            <div style={{ cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'supplier', direction: supplierSort.key === 'supplier' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Supplier {supplierSort.key === 'supplier' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
+                            <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'billed', direction: supplierSort.key === 'billed' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Billed {supplierSort.key === 'billed' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
+                            <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'paid', direction: supplierSort.key === 'paid' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Paid {supplierSort.key === 'paid' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
+                            <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'balance', direction: supplierSort.key === 'balance' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Balance {supplierSort.key === 'balance' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
+                        </div>
+                        <div className="custom-scrollbar" style={{ overflowY: 'auto', flex: 1, minWidth: isMobile ? '460px' : 'auto' }}>
+                            {supplierSummary.map(([supplier, stats], index) => (
+                                <div key={index} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                                    <div 
+                                        style={{
+                                            display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', alignItems: 'center',
+                                            padding: '0.75rem 1rem', gap: '0.5rem', cursor: 'pointer',
+                                            background: expandedSupplier === supplier ? 'rgba(255,255,255,0.05)' : 'transparent',
+                                            transition: 'background 0.2s ease'
+                                        }}
+                                        onClick={() => setExpandedSupplier(expandedSupplier === supplier ? null : supplier)}
+                                    >
+                                        <div style={{ minWidth: 0 }}>
+                                            <div style={{ fontWeight: 500, color: 'var(--text-primary)', fontSize: '0.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{supplier}</div>
+                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{stats.count} Bills</div>
                                         </div>
-                                        {stats.payments.length === 0 ? (
-                                            <div style={{ color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem 0' }}>No payment records found.</div>
-                                        ) : (
-                                            stats.payments.sort((a, b) => (b.parsedDate || b.date).localeCompare(a.parsedDate || a.date)).map((pay, i) => (
-                                                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.35rem 0', color: 'var(--text-secondary)', borderBottom: i < stats.payments.length - 1 ? '1px dashed rgba(255,255,255,0.05)' : 'none' }}>
-                                                    <span style={{ color: '#34D399', fontWeight: 600 }}>₹{(pay.parsedAmount || 0).toLocaleString('en-IN')}</span>
-                                                    <span>{formatDate(pay.parsedDate || pay.date)}</span>
-                                                </div>
-                                            ))
-                                        )}
+                                        <div style={{ fontWeight: 600, color: '#38bdf8', fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.amount.toLocaleString('en-IN')}</div>
+                                        <div style={{ fontWeight: 600, color: '#34D399', fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.paid.toLocaleString('en-IN')}</div>
+                                        <div style={{ fontWeight: 700, color: stats.balance > 0 ? '#f43f5e' : (stats.balance < 0 ? '#34D399' : 'var(--text-secondary)'), fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.balance.toLocaleString('en-IN')}</div>
                                     </div>
-                                )}
+                                    
+                                    {/* Expanded Payment History */}
+                                    {expandedSupplier === supplier && (
+                                        <div style={{ padding: '1rem', background: 'rgba(0,0,0,0.2)', fontSize: '0.8rem' }}>
+                                            <div style={{ marginBottom: '0.5rem', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', justifyContent: 'space-between' }}>
+                                                <span>Payment History</span>
+                                                <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{stats.payments.length} Records</span>
+                                            </div>
+                                            {stats.payments.length === 0 ? (
+                                                <div style={{ color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem 0' }}>No payment records found.</div>
+                                            ) : (
+                                                stats.payments.sort((a, b) => (b.parsedDate || b.date).localeCompare(a.parsedDate || a.date)).map((pay, i) => (
+                                                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.35rem 0', color: 'var(--text-secondary)', borderBottom: i < stats.payments.length - 1 ? '1px dashed rgba(255,255,255,0.05)' : 'none' }}>
+                                                        <span style={{ color: '#34D399', fontWeight: 600 }}>₹{(pay.parsedAmount || 0).toLocaleString('en-IN')}</span>
+                                                        <span>{formatDate(pay.parsedDate || pay.date)}</span>
+                                                    </div>
+                                                ))
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                        {/* Summary Row */}
+                        <div style={{
+                            display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', alignItems: 'center', gap: '0.5rem',
+                            padding: '0.75rem 1rem', background: 'rgba(56, 189, 248, 0.05)', borderTop: '1px solid rgba(56, 189, 248, 0.2)',
+                            minWidth: isMobile ? '460px' : 'auto'
+                        }}>
+                            <div style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: '0.9rem' }}>TOTAL SUMMARY</div>
+                            <div style={{ fontWeight: 700, color: '#38bdf8', fontSize: '0.95rem', textAlign: 'right' }}>
+                                ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.amount || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                             </div>
-                        ))}
-                    </div>
-                    {/* Summary Row */}
-                    <div style={{
-                        display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', alignItems: 'center', gap: '0.5rem',
-                        padding: '0.75rem 1rem', background: 'rgba(56, 189, 248, 0.05)', borderTop: '1px solid rgba(56, 189, 248, 0.2)'
-                    }}>
-                        <div style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: '0.9rem' }}>TOTAL SUMMARY</div>
-                        <div style={{ fontWeight: 700, color: '#38bdf8', fontSize: '0.95rem', textAlign: 'right' }}>
-                            ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.amount || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                        </div>
-                        <div style={{ fontWeight: 700, color: '#34D399', fontSize: '0.95rem', textAlign: 'right' }}>
-                            ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.paid || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                        </div>
-                        <div style={{ fontWeight: 800, color: supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) > 0 ? '#f43f5e' : (supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) < 0 ? '#34D399' : 'var(--text-secondary)'), fontSize: '0.95rem', textAlign: 'right' }}>
-                            ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            <div style={{ fontWeight: 700, color: '#34D399', fontSize: '0.95rem', textAlign: 'right' }}>
+                                ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.paid || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            </div>
+                            <div style={{ fontWeight: 800, color: supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) > 0 ? '#f43f5e' : (supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) < 0 ? '#34D399' : 'var(--text-secondary)'), fontSize: '0.95rem', textAlign: 'right' }}>
+                                ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            </div>
                         </div>
                     </div>
                 </div>

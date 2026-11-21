@@ -5,6 +5,18 @@ import garlicIcon from '../assets/garlic.png';
 import { supabase } from '../lib/supabaseClient';
 import ReconciliationDiscrepancyBanner from './ReconciliationDiscrepancyBanner';
 
+const extractKgFromItemName = (name) => {
+    if (!name) return 1;
+    const lowerName = name.toLowerCase();
+    const kgMatch = lowerName.match(/([\d.]+)\s*kg/);
+    if (kgMatch) return parseFloat(kgMatch[1]);
+    const gmMatch = lowerName.match(/([\d.]+)\s*g(?:m|rams?)?\b/);
+    if (gmMatch) return parseFloat(gmMatch[1]) / 1000;
+    const ltrMatch = lowerName.match(/([\d.]+)\s*ltr/);
+    if (ltrMatch) return parseFloat(ltrMatch[1]);
+    return 1;
+};
+
 const StockSummaryCard = ({ title, icon, color, opening, purchased, total, used, available }) => (
     <div style={{
         background: 'var(--glass-highlight)',
@@ -262,8 +274,8 @@ const StockAdjustmentModal = ({ isOpen, onClose, onSave, isAdmin, calculatedClos
         'GARLIC RAW': 'garlic',
         'GINGER PEELED': 'gingerPeeled',
         'GARLIC PEELED': 'garlicPeeled',
-        'GINGER PEELED(PROCESSED)': 'gingerPeeledProcessed',
-        'GARLIC PEELED(PROCESSED)': 'garlicPeeledProcessed',
+        'GINGER PEELED(PROCESSED)': 'gingerPeeled',
+        'GARLIC PEELED(PROCESSED)': 'garlicPeeled',
         'G&G PASTE (MIX)': 'paste',
         'GINGER PASTE': 'gingerPaste',
         'GARLIC PASTE': 'garlicPaste'
@@ -1106,6 +1118,22 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
         const isMatch = (dateStr) => dateStr && dateStr.startsWith(targetPrefix);
         const isNextMonthMatch = (dateStr) => nextMonthPrefix && dateStr && dateStr.startsWith(nextMonthPrefix);
 
+        // Find maximum production date in the current selected month to align sales deductions for in-progress months
+        let maxProdDate = null;
+        if (productionData) {
+            const dates = [
+                ...(productionData.stockIn || []),
+                ...(productionData.preProduction || []),
+                ...(productionData.postProduction || [])
+            ]
+                .filter(i => isMatch(i.date))
+                .map(i => i.date);
+            if (dates.length > 0) {
+                dates.sort();
+                maxProdDate = dates[dates.length - 1];
+            }
+        }
+
         const updateLastDate = (statObj, dateStr) => {
             if (!dateStr) return;
             const cleanDate = dateStr.split('T')[0];
@@ -1125,34 +1153,24 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
 
         const classifyAndAdd = (name, weight, type, dateStr) => {
             let targetObj = null;
-            // Raw
-            if (name.includes('GINGER') && !name.includes('PASTE') && !name.includes('PEELED') && !name.includes('PROCESSED') && !name.includes('CLEANED')) {
-                targetObj = ginger;
-            } else if (name.includes('GARLIC') && !name.includes('PASTE') && !name.includes('PEELED') && !name.includes('PROCESSED') && !name.includes('CLEANED')) {
-                targetObj = garlic;
-            }
-            // Peeled Processed
-            else if (name.includes('GINGER') && name.includes('PEELED') && name.includes('PROCESSED') && !name.includes('PASTE')) {
-                targetObj = gingerPeeledProcessed;
-            } else if (name.includes('GARLIC') && name.includes('PEELED') && name.includes('PROCESSED') && !name.includes('PASTE')) {
-                targetObj = garlicPeeledProcessed;
-            }
-            // Peeled strictly
-            else if (name.includes('GINGER') && (name.includes('PEELED') || name.includes('PROCESSED') || name.includes('CLEANED')) && !name.includes('PASTE')) {
-                targetObj = gingerPeeled;
-            } else if (name.includes('GARLIC') && (name.includes('PEELED') || name.includes('PROCESSED') || name.includes('CLEANED')) && !name.includes('PASTE')) {
-                targetObj = garlicPeeled;
-            }
-            // Paste
-            else if (name.includes('PASTE')) {
-                if (name.includes('GINGER') && !name.includes('GARLIC')) {
+            const uName = (name || '').trim().toUpperCase();
+            // Paste (checks PASTE or explicit G&G finished products like BTL, POUCH, PACKET, WITHOUT)
+            if (uName.includes('PASTE') || (uName.includes('GINGER') && uName.includes('GARLIC') && (uName.includes('BTL') || uName.includes('POUCH') || uName.includes('PACKET') || uName.includes('WITHOUT')))) {
+                if (uName.includes('GINGER') && !uName.includes('GARLIC')) {
                     targetObj = gingerPaste;
-                } else if (name.includes('GARLIC') && !name.includes('GINGER')) {
+                } else if (uName.includes('GARLIC') && !uName.includes('GINGER')) {
                     targetObj = garlicPaste;
                 } else {
-                    // Default to G&G Paste if both or neither (usually "Ginger Garlic Paste")
                     targetObj = paste;
                 }
+            } else if (uName.includes('GINGER') && (uName.includes('PEELED') || uName.includes('PROCESSED') || uName.includes('CLEANED'))) {
+                targetObj = gingerPeeled;
+            } else if (uName.includes('GARLIC') && (uName.includes('PEELED') || uName.includes('PROCESSED') || uName.includes('CLEANED'))) {
+                targetObj = garlicPeeled;
+            } else if (uName.includes('GINGER')) {
+                targetObj = ginger;
+            } else if (uName.includes('GARLIC')) {
+                targetObj = garlic;
             }
 
             if (targetObj) {
@@ -1274,12 +1292,19 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
             classifyAndAdd(name, weight, 'in', item.date);
         });
 
-        // 5. Process Sales (Paste Out)
+        // 5. Process Sales
         (salesData || []).forEach(item => {
-            // Note: salesData is now pre-filtered/aggregated by Dashboard.jsx (filteredItems)
-            // So we don't check date here, we just sum up what we got.
-            const name = (item.name || '').toUpperCase();
-            classifyAndAdd(name, parseFloat(item.qty || 0), 'out', item.date || item.Date);
+            const type = item.parsedType;
+            if (type && !['Sales', 'Sales Summary'].includes(type) && !String(type).toLowerCase().includes('sale')) return;
+            if (item.invoiceNo === 'TOTAL' || (item.originalDesc || item.name || '').toUpperCase() === 'TOTAL') return;
+            const dateStr = item.parsedDate || item.date || item.Date;
+            if (maxProdDate && dateStr && dateStr > maxProdDate) return;
+            const rawName = item.originalDesc || item.name || item.item_name || '';
+            const qty = parseFloat(item.parsedQty || item.qty || item.quantity || 0);
+            if (qty > 0) {
+                const kgMultiplier = extractKgFromItemName(rawName);
+                classifyAndAdd(rawName, qty * kgMultiplier, 'out', dateStr);
+            }
         });
 
         // Detect if we have data for the next month (to enable reconciliation)
@@ -1313,10 +1338,10 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
 
         let gingerPhysical = getPhysical('GINGER RAW');
         let garlicPhysical = getPhysical('GARLIC RAW');
-        let gingerPeeledProcessedPhysical = getPhysical('GINGER PEELED(PROCESSED)');
-        let garlicPeeledProcessedPhysical = getPhysical('GARLIC PEELED(PROCESSED)');
-        let gingerPeeledPhysical = getPhysical('GINGER PEELED');
-        let garlicPeeledPhysical = getPhysical('GARLIC PEELED');
+        let gingerPeeledPhysical = getPhysical('GINGER PEELED') ?? getPhysical('GINGER PEELED(PROCESSED)');
+        let garlicPeeledPhysical = getPhysical('GARLIC PEELED') ?? getPhysical('GARLIC PEELED(PROCESSED)');
+        let gingerPeeledProcessedPhysical = gingerPeeledPhysical;
+        let garlicPeeledProcessedPhysical = garlicPeeledPhysical;
         let pastePhysical = getPhysical('G&G PASTE (MIX)');
         let gingerPastePhysical = getPhysical('GINGER PASTE');
         let garlicPastePhysical = getPhysical('GARLIC PASTE');
@@ -1472,8 +1497,6 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
         let items = [
             { id: 'ginger_raw', title: "Ginger (Raw)", ...stockStats.ginger, color: "amber", category: "Raw" },
             { id: 'garlic_raw', title: "Garlic (Raw)", ...stockStats.garlic, color: "purple", category: "Raw" },
-            { id: 'ginger_peeled_processed', title: "Ginger Peeled(Processed)", ...stockStats.gingerPeeledProcessed, color: "amber", category: "Raw" },
-            { id: 'garlic_peeled_processed', title: "Garlic Peeled(Processed)", ...stockStats.garlicPeeledProcessed, color: "purple", category: "Raw" },
             { id: 'ginger_peeled', title: "Ginger (Peeled)", ...stockStats.gingerPeeled, color: "orange", category: "Processed" },
             { id: 'garlic_peeled', title: "Garlic (Peeled)", ...stockStats.garlicPeeled, color: "indigo", category: "Processed" },
             { id: 'mix_paste', title: "G&G Paste (Mix)", ...stockStats.paste, color: "green", category: "Processed" },
@@ -1550,15 +1573,13 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
         return [
             { key: 'ginger', label: 'Ginger (Raw)', dbName: 'GINGER RAW', calculated: gingerCalculatedClosing, adjusted: getAdjustSum('GINGER RAW') },
             { key: 'garlic', label: 'Garlic (Raw)', dbName: 'GARLIC RAW', calculated: garlicCalculatedClosing, adjusted: getAdjustSum('GARLIC RAW') },
-            { key: 'gingerPeeledProcessed', label: 'Ginger Peeled(Processed)', dbName: 'GINGER PEELED(PROCESSED)', calculated: gingerPeeledProcessedCalculatedClosing, adjusted: getAdjustSum('GINGER PEELED(PROCESSED)') },
-            { key: 'garlicPeeledProcessed', label: 'Garlic Peeled(Processed)', dbName: 'GARLIC PEELED(PROCESSED)', calculated: garlicPeeledProcessedCalculatedClosing, adjusted: getAdjustSum('GARLIC PEELED(PROCESSED)') },
-            { key: 'gingerPeeled', label: 'Ginger (Peeled)', dbName: 'GINGER PEELED', calculated: gingerPeeledCalculatedClosing, adjusted: getAdjustSum('GINGER PEELED') },
-            { key: 'garlicPeeled', label: 'Garlic (Peeled)', dbName: 'GARLIC PEELED', calculated: garlicPeeledCalculatedClosing, adjusted: getAdjustSum('GARLIC PEELED') },
+            { key: 'gingerPeeled', label: 'Ginger (Peeled)', dbName: 'GINGER PEELED', calculated: gingerPeeledCalculatedClosing, adjusted: getAdjustSum('GINGER PEELED') + getAdjustSum('GINGER PEELED(PROCESSED)') },
+            { key: 'garlicPeeled', label: 'Garlic (Peeled)', dbName: 'GARLIC PEELED', calculated: garlicPeeledCalculatedClosing, adjusted: getAdjustSum('GARLIC PEELED') + getAdjustSum('GARLIC PEELED(PROCESSED)') },
             { key: 'paste', label: 'G&G Paste (Mix)', dbName: 'G&G PASTE (MIX)', calculated: pasteCalculatedClosing, adjusted: getAdjustSum('G&G PASTE (MIX)') },
             { key: 'gingerPaste', label: 'Ginger Paste', dbName: 'GINGER PASTE', calculated: gingerPasteCalculatedClosing, adjusted: getAdjustSum('GINGER PASTE') },
             { key: 'garlicPaste', label: 'Garlic Paste', dbName: 'GARLIC PASTE', calculated: garlicPasteCalculatedClosing, adjusted: getAdjustSum('GARLIC PASTE') }
         ];
-    }, [monthlyAdjustments, gingerCalculatedClosing, garlicCalculatedClosing, gingerPeeledProcessedCalculatedClosing, garlicPeeledProcessedCalculatedClosing, gingerPeeledCalculatedClosing, garlicPeeledCalculatedClosing, pasteCalculatedClosing, gingerPasteCalculatedClosing, garlicPasteCalculatedClosing]);
+    }, [monthlyAdjustments, gingerCalculatedClosing, garlicCalculatedClosing, gingerPeeledCalculatedClosing, garlicPeeledCalculatedClosing, pasteCalculatedClosing, gingerPasteCalculatedClosing, garlicPasteCalculatedClosing]);
 
     const isReconciliationDone = useMemo(() => {
         const active = reconciliationItems.filter(item => monthlyPhysical[item.key]);

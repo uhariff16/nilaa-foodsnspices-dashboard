@@ -18,6 +18,14 @@ const BatchManager = ({ onBack }) => {
     // Check permission - Only admin or users with batch.view permission
     const isAuthorized = userRole === 'admin' || hasPermission('batch.view');
 
+    // Mobile State
+    const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 1024 : false);
+    useEffect(() => {
+        const handleResize = () => setIsMobile(window.innerWidth < 1024);
+        window.addEventListener('resize', handleResize);
+        return () => window.removeEventListener('resize', handleResize);
+    }, []);
+
     // UI Tab States
     const [activeTab, setActiveTab] = useState('registry'); // 'registry' | 'raw_material' | 'qc' | 'packaging' | 'traceability' | 'expiry'
     const [loading, setLoading] = useState(false);
@@ -587,7 +595,7 @@ const BatchManager = ({ onBack }) => {
             </div>
 
             {/* Navigation Tabs */}
-            <div style={{ display: 'flex', borderBottom: '1px solid var(--glass-border)', gap: '1.5rem', marginBottom: '2.5rem', overflowX: 'auto', paddingBottom: '0.25rem' }}>
+            <div className="touch-scroll-row" style={{ display: 'flex', borderBottom: '1px solid var(--glass-border)', gap: '1.5rem', marginBottom: '2.5rem', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: '0.25rem' }}>
                 {[
                     { id: 'registry', label: 'Manufacturing Batches', icon: <Factory size={16} /> },
                     { id: 'raw_material', label: 'Raw Material Ledger', icon: <Package size={16} /> },
@@ -976,7 +984,7 @@ const BatchManager = ({ onBack }) => {
                                     </div>
 
                                     {/* Visual Trace Flow */}
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '1.5rem' }}>
                                         {/* Consumed Raw Materials */}
                                         <div className="glass-panel" style={{ padding: '1.5rem', border: '1px solid var(--glass-border)' }}>
                                             <h5 style={{ margin: '0 0 1rem 0', fontSize: '0.95rem', color: '#f59e0b', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -1047,7 +1055,7 @@ const BatchManager = ({ onBack }) => {
             {/* 5. Expiry Management tab */}
             {activeTab === 'expiry' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '1.5rem' }}>
                         
                         {/* Summary Expiry breakdown */}
                         <div className="glass-panel" style={{ padding: '1.5rem', border: '1px solid var(--glass-border)', display: 'flex', flexDirection: 'column', gap: '1rem' }}>

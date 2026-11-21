@@ -4,6 +4,12 @@ import { RefreshCw, Calculator, DollarSign, Info, Settings, Save, X, Database, H
 import { supabase } from '../lib/supabaseClient';
 
 const CostSimulator = ({ previousMonthStats, selectedMonth }) => {
+    const [isMobile, setIsMobile] = useState(window.innerWidth < 1024);
+    useEffect(() => {
+        const handleResize = () => setIsMobile(window.innerWidth < 1024);
+        window.addEventListener('resize', handleResize);
+        return () => window.removeEventListener('resize', handleResize);
+    }, []);
     // [NEW] Presets Logic
     const [showSettings, setShowSettings] = useState(false);
     const [presets, setPresets] = useState(() => {
@@ -650,7 +656,7 @@ const CostSimulator = ({ previousMonthStats, selectedMonth }) => {
                     {/* Main Content Grid - 2 Column Layout */}
                     <div style={{
                         display: 'grid',
-                        gridTemplateColumns: 'minmax(500px, 1.2fr) 400px',
+                        gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 1.2fr) 400px',
                         gap: '1.5rem',
                         alignItems: 'start'
                     }}>

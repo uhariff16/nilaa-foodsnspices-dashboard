@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import SummaryCards, { Card } from './SummaryCards';
@@ -12,7 +13,7 @@ import TransactionTable from './TransactionTable';
 import SalesSummaryTable from './SalesSummaryTable';
 
 
-import { RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Menu, RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import CostSimulator from './CostSimulator'; // [NEW]
@@ -90,15 +91,26 @@ const Dashboard = (props) => {
     const [modulesMenuCoords, setModulesMenuCoords] = useState({ top: 0, left: 0 });
 
     useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                setShowExecutiveMenu(false);
+                setShowModulesMenu(false);
+            }
+        };
         const closeMenu = () => {
-            setShowExecutiveMenu(false);
-            setShowModulesMenu(false);
+            // Only auto-close on window click/scroll for desktop popover, not mobile bottom sheet
+            if (window.innerWidth >= 1024) {
+                setShowExecutiveMenu(false);
+                setShowModulesMenu(false);
+            }
         };
         if (showExecutiveMenu || showModulesMenu) {
+            window.addEventListener('keydown', handleKeyDown);
             window.addEventListener('click', closeMenu);
             window.addEventListener('scroll', closeMenu, { passive: true });
         }
         return () => {
+            window.removeEventListener('keydown', handleKeyDown);
             window.removeEventListener('click', closeMenu);
             window.removeEventListener('scroll', closeMenu);
         };
@@ -110,6 +122,7 @@ const Dashboard = (props) => {
     // Mobile State
     const [isMobile, setIsMobile] = useState(window.innerWidth < 1024);
     const [mobileLayoutEnabled, setMobileLayoutEnabled] = useState(true);
+    const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
     useEffect(() => {
         const handleResize = () => setIsMobile(window.innerWidth < 1024);
@@ -1207,7 +1220,7 @@ const Dashboard = (props) => {
                         // Skip if we are in 'Overall' view and this is not from the earliest month or if we have no earliest month logic
                         if (selectedMonth === 'Overall' && itemMonth !== earliestOSMonth) return;
 
-                        const isProcessed = itemName.includes('PASTE') || (itemName.includes('PEELED') && !itemName.includes('PROCESSED'));
+                        const isProcessed = itemName.includes('PASTE') || itemName.includes('PEELED') || itemName.includes('PROCESSED');
                         if (isProcessed) {
                             processedOpenStockKG += weight;
                         } else {
@@ -1432,6 +1445,22 @@ const Dashboard = (props) => {
         const isMatch = (dateStr) => dateStr && dateStr.startsWith(targetPrefix);
         const isNextMonthMatch = (dateStr) => nextMonthPrefix && dateStr && dateStr.startsWith(nextMonthPrefix);
 
+        // Find maximum production date in the current selected month to align sales deductions for in-progress months
+        let maxProdDate = null;
+        if (props.productionData) {
+            const dates = [
+                ...(props.productionData.stockIn || []),
+                ...(props.productionData.preProduction || []),
+                ...(props.productionData.postProduction || [])
+            ]
+                .filter(i => isMatch(i.date))
+                .map(i => i.date);
+            if (dates.length > 0) {
+                dates.sort();
+                maxProdDate = dates[dates.length - 1];
+            }
+        }
+
         const addToStat = (statObj, type, weight) => {
             if (type === 'open') statObj.open += weight;
             else if (type === 'in') statObj.in += weight;
@@ -1441,15 +1470,8 @@ const Dashboard = (props) => {
 
         const classifyAndAdd = (name, weight, type) => {
             const uName = (name || '').trim().toUpperCase();
-            if (uName.includes('GINGER') && !uName.includes('PASTE') && !uName.includes('PEELED') && !uName.includes('PROCESSED') && !uName.includes('CLEANED')) {
-                addToStat(ginger, type, weight);
-            } else if (uName.includes('GARLIC') && !uName.includes('PASTE') && !uName.includes('PEELED') && !uName.includes('PROCESSED') && !uName.includes('CLEANED')) {
-                addToStat(garlic, type, weight);
-            } else if (uName.includes('GINGER') && uName.includes('PEELED') && !uName.includes('PROCESSED') && !uName.includes('PASTE')) {
-                addToStat(gingerPeeled, type, weight);
-            } else if (uName.includes('GARLIC') && uName.includes('PEELED') && !uName.includes('PROCESSED') && !uName.includes('PASTE')) {
-                addToStat(garlicPeeled, type, weight);
-            } else if (uName.includes('PASTE')) {
+            // Paste (checks PASTE or explicit G&G finished products like BTL, POUCH, PACKET, WITHOUT)
+            if (uName.includes('PASTE') || (uName.includes('GINGER') && uName.includes('GARLIC') && (uName.includes('BTL') || uName.includes('POUCH') || uName.includes('PACKET') || uName.includes('WITHOUT')))) {
                 if (uName.includes('GINGER') && !uName.includes('GARLIC')) {
                     addToStat(gingerPaste, type, weight);
                 } else if (uName.includes('GARLIC') && !uName.includes('GINGER')) {
@@ -1457,6 +1479,14 @@ const Dashboard = (props) => {
                 } else {
                     addToStat(paste, type, weight);
                 }
+            } else if (uName.includes('GINGER') && (uName.includes('PEELED') || uName.includes('PROCESSED') || uName.includes('CLEANED'))) {
+                addToStat(gingerPeeled, type, weight);
+            } else if (uName.includes('GARLIC') && (uName.includes('PEELED') || uName.includes('PROCESSED') || uName.includes('CLEANED'))) {
+                addToStat(garlicPeeled, type, weight);
+            } else if (uName.includes('GINGER')) {
+                addToStat(ginger, type, weight);
+            } else if (uName.includes('GARLIC')) {
+                addToStat(garlic, type, weight);
             }
         };
 
@@ -1486,9 +1516,20 @@ const Dashboard = (props) => {
             classifyAndAdd(name, weight, 'in');
         });
 
-        (filteredItems || []).forEach(item => {
-            const name = (item.name || '').toUpperCase();
-            classifyAndAdd(name, parseFloat(item.qty || 0), 'out');
+        // Deduct sales: iterate over filteredTransactions to align with maxProdDate and properly convert units to kg
+        (filteredTransactions || []).forEach(item => {
+            const type = item.parsedType;
+            const isSale = ['Sales', 'Sales Summary'].includes(type) || (type && String(type).toLowerCase().includes('sale') && type !== 'Sales Return' && type !== 'ProfitSummary');
+            if (!isSale) return;
+            if (item.invoiceNo === 'TOTAL' || (item.originalDesc || item.name || '').toUpperCase() === 'TOTAL') return;
+            // Align sales period with production logs: if production data is logged up to maxProdDate, only deduct sales up to maxProdDate
+            if (maxProdDate && item.parsedDate && item.parsedDate > maxProdDate) return;
+            const rawName = item.originalDesc || item.name || '';
+            const qty = parseFloat(item.parsedQty || 0);
+            if (qty > 0) {
+                const kgMultiplier = extractKgFromItemName(rawName);
+                classifyAndAdd(rawName, qty * kgMultiplier, 'out');
+            }
         });
 
         const close = (obj) => obj.open + obj.in - obj.out;
@@ -1516,7 +1557,7 @@ const Dashboard = (props) => {
             { id: 'ginger_paste', name: "Ginger Paste", val: reconcile(gingerPaste), threshold: parseFloat(alertSettings.alert_stock_ginger_paste_threshold) || 20, enabled: alertSettings.alert_stock_ginger_paste_enabled === 'true' },
             { id: 'garlic_paste', name: "Garlic Paste", val: reconcile(garlicPaste), threshold: parseFloat(alertSettings.alert_stock_garlic_paste_threshold) || 20, enabled: alertSettings.alert_stock_garlic_paste_enabled === 'true' }
         ];
-    }, [props.productionData, filteredItems, selectedMonth, selectedYear, alertSettings]);
+    }, [props.productionData, filteredTransactions, selectedMonth, selectedYear, alertSettings]);
 
     // [NEW] Previous Month Stats for Simulator Defaults
     // [NEW] Previous Month Stats for Simulator Defaults
@@ -1710,21 +1751,7 @@ const Dashboard = (props) => {
 
     // Time & Attendance View (Removed: Now standalone)
 
-    // --- Mobile View Render (Safe Position: After all Hooks) ---
-    if (isMobile && mobileLayoutEnabled) {
-        return (
-            <MobileDashboard
-                data={data}
-                filteredTransactions={filteredTransactions} // [NEW] Pass pre-filtered data
-                selectedMonth={selectedMonth} // [NEW] Pass context
-                selectedYear={selectedYear} // [NEW] Pass context
-                productionData={props.productionData}
-                manualExpenses={manualExpenses}
-                previousMonthStats={previousMonthStats} // [NEW] For Cost Simulator
-                onSwitchToDesktop={() => setMobileLayoutEnabled(false)} // [NEW] Ext Desktop View
-            />
-        );
-    }
+    // Mobile responsiveness is now natively handled within Dashboard.jsx
 
     return (
         <>
@@ -1735,152 +1762,63 @@ const Dashboard = (props) => {
                     <div className="loading-text">NILAA FOODS - LOADING DATA</div>
                 </div>
             )}
-            <div className="animate-fade-in" style={{ position: 'relative', minHeight: '100vh' }}>
+            <div className="animate-fade-in dashboard-root" style={{ position: 'relative', minHeight: '100vh', width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: isMobile ? '1rem 0.875rem 2rem 0.875rem' : '2rem', overflowX: 'clip' }}>
 
-            <header style={{
-                display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem',
-                borderBottom: '1px solid var(--glass-border)', paddingBottom: '1rem'
-            }}>
-                {/* Debug Error Banner */}
-                {props.debugError && (
-                    <div style={{
-                        position: 'absolute', top: 0, left: 0, width: '100%',
-                        background: '#ef4444', color: 'var(--text-primary)', padding: '0.5rem',
-                        textAlign: 'center', fontWeight: 'bold', zIndex: 9999
-                    }}>
-                        ⚠️ {props.debugError}
-                    </div>
-                )}
-
-                {/* Left Side: Logo + Title + Report Info */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                    <img src={logo} alt="Nilaa Foods" style={{ height: '120px', objectFit: 'contain' }} />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                        <div>
-                            <h1 style={{ fontSize: '1.5rem', margin: 0, lineHeight: 1.2 }}>Nilaa Foods & Spices</h1>
-                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', margin: 0 }}>Executive Dashboard</p>
+            {/* Header: Desktop Header when !isMobile, Compact Professional Mobile Header when isMobile */}
+            {!isMobile ? (
+                <header style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem',
+                    borderBottom: '1px solid var(--glass-border)', paddingBottom: '1rem',
+                    flexWrap: 'wrap', gap: '1rem'
+                }}>
+                    {/* Debug Error Banner */}
+                    {props.debugError && (
+                        <div style={{
+                            position: 'absolute', top: 0, left: 0, width: '100%',
+                            background: '#ef4444', color: 'var(--text-primary)', padding: '0.5rem',
+                            textAlign: 'center', fontWeight: 'bold', zIndex: 9999
+                        }}>
+                            ⚠️ {props.debugError}
                         </div>
+                    )}
 
-                        {/* Report Info & Dates - Moved Here */}
-                        <div style={{ marginTop: '0.5rem', borderTop: '1px solid var(--glass-border)', paddingTop: '0.5rem' }}>
-                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
-                                {activeTab === 'production'
-                                    ? selectedMonth + " Production Report"
-                                    : selectedMonth + " Consolidated Report • " + filteredTransactions.length + " Transactions"
-                                }
-                            </p>
-                            <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                                {lastUpdatedInfo.production && (
-                                    <span style={{ color: '#f59e0b', fontWeight: 600 }}>
-                                        Stock & Prod Upd: {formatLastUpdated(lastUpdatedInfo.production)}
-                                    </span>
-                                )}
-                                {lastUpdatedInfo.sales && (
-                                    <span style={{ color: '#10b981', fontWeight: 600 }}>
-                                        Sales Upd: {formatLastUpdated(lastUpdatedInfo.sales)}
-                                    </span>
-                                )}
+                    {/* Left Side: Logo + Title + Report Info */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                        <img src={logo} alt="Nilaa Foods" style={{ height: '120px', objectFit: 'contain' }} />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                            <div>
+                                <h1 style={{ fontSize: '1.5rem', margin: 0, lineHeight: 1.2 }}>Nilaa Foods & Spices</h1>
+                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', margin: 0 }}>Executive Dashboard</p>
+                            </div>
+
+                            {/* Report Info & Dates - Moved Here */}
+                            <div style={{ marginTop: '0.5rem', borderTop: '1px solid var(--glass-border)', paddingTop: '0.5rem' }}>
+                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                                    {activeTab === 'production'
+                                        ? selectedMonth + " Production Report"
+                                        : selectedMonth + " Consolidated Report • " + filteredTransactions.length + " Transactions"
+                                    }
+                                </p>
+                                <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', marginTop: '0.25rem' }}>
+                                    {lastUpdatedInfo.production && (
+                                        <span style={{ color: '#f59e0b', fontWeight: 600 }}>
+                                            Stock & Prod Upd: {formatLastUpdated(lastUpdatedInfo.production)}
+                                        </span>
+                                    )}
+                                    {lastUpdatedInfo.sales && (
+                                        <span style={{ color: '#10b981', fontWeight: 600 }}>
+                                            Sales Upd: {formatLastUpdated(lastUpdatedInfo.sales)}
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     </div>
-                </div>
 
-                {/* Right Side: Action Buttons */}
-                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        {/* Hidden Inputs for Adding Data */}
-                        <input
-                            type="file"
-                            id="add-files"
-                            multiple
-                            accept=".xlsx, .xls"
-                            style={{ display: 'none' }}
-                            onChange={async (e) => {
-                                if (e.target.files.length > 0) {
-                                    const files = Array.from(e.target.files);
-
-                                    // 1. Try Sales/Excel
-                                    if (props.onAppendData) {
-                                        try {
-                                            const { parseExcelFile } = await import('../utils/excelParser');
-                                            const newData = await parseExcelFile(files);
-                                            if (newData.transactions.length > 0 || newData.items.length > 0) {
-                                                props.onAppendData(newData);
-                                            }
-                                        } catch (err) { console.warn("Skipped Sales Parse", err); }
-                                    }
-
-                                    // 2. Try Production
-                                    if (props.onProductionData) {
-                                        try {
-                                            const { parseProductionFile } = await import('../utils/productionParser');
-                                            const pData = await parseProductionFile(files);
-                                            if (pData.stockIn.length > 0 || pData.preProduction.length > 0) {
-                                                props.onProductionData(pData);
-                                                // Auto-switch via notification or just let user see it? 
-                                                // Assuming if they upload generic files they are in "setup" mode.
-                                            }
-                                        } catch (err) { console.warn("Skipped Prod Parse", err); }
-                                    }
-                                }
-                            }}
-                        />
-                        <input
-                            type="file"
-                            id="add-folder"
-                            webkitdirectory=""
-                            directory=""
-                            multiple
-                            style={{ display: 'none' }}
-                            onChange={async (e) => {
-                                if (e.target.files.length > 0) {
-                                    const files = Array.from(e.target.files);
-
-                                    // 1. Try Sales/Excel
-                                    if (props.onAppendData) {
-                                        try {
-                                            const { parseExcelFile } = await import('../utils/excelParser');
-                                            const newData = await parseExcelFile(files);
-                                            if (newData.transactions.length > 0 || newData.items.length > 0) {
-                                                props.onAppendData(newData);
-                                            }
-                                        } catch (err) { console.warn("Skipped Sales Parse", err); }
-                                    }
-
-                                    // 2. Try Production
-                                    if (props.onProductionData) {
-                                        try {
-                                            const { parseProductionFile } = await import('../utils/productionParser');
-                                            const pData = await parseProductionFile(files);
-                                            if (pData.stockIn.length > 0 || pData.preProduction.length > 0) {
-                                                props.onProductionData(pData);
-                                            }
-                                        } catch (err) { console.warn("Skipped Prod Parse", err); }
-                                    }
-                                }
-                            }}
-                        />
-                        {/* Removed separate Production Input */}
-
-                        {/* Theme Toggle */}
-                        <button
-                            className="btn-primary"
-                            style={{
-                                display: 'flex', alignItems: 'center', gap: '0.5rem',
-                                background: 'transparent',
-                                border: '1px solid var(--glass-border)',
-                                color: 'var(--text-primary)',
-                                boxShadow: 'none'
-                            }}
-                            onClick={toggleTheme}
-                            title={"Switch to " + (theme === 'dark' ? 'Light' : 'Dark') + " Mode"}
-                        >
-                            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-                            {theme === 'dark' ? 'Light' : 'Dark'}
-                        </button>
-
-                        {/* [NEW] Time & Attendance standalone navigation */}
-                        {canAccessAttendance && (
+                    {/* Right Side: Action Buttons */}
+                    <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                            {/* Theme Toggle */}
                             <button
                                 className="btn-primary"
                                 style={{
@@ -1890,175 +1828,602 @@ const Dashboard = (props) => {
                                     color: 'var(--text-primary)',
                                     boxShadow: 'none'
                                 }}
-                                onClick={() => navigate('/attendance')}
+                                onClick={toggleTheme}
+                                title={"Switch to " + (theme === 'dark' ? 'Light' : 'Dark') + " Mode"}
                             >
-                                <Clock size={18} />
-                                Time & Attendance
+                                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+                                {theme === 'dark' ? 'Light' : 'Dark'}
+                            </button>
+
+                            {/* Time & Attendance standalone navigation */}
+                            {canAccessAttendance && (
+                                <button
+                                    className="btn-primary"
+                                    style={{
+                                        display: 'flex', alignItems: 'center', gap: '0.5rem',
+                                        background: 'transparent',
+                                        border: '1px solid var(--glass-border)',
+                                        color: 'var(--text-primary)',
+                                        boxShadow: 'none'
+                                    }}
+                                    onClick={() => navigate('/attendance')}
+                                >
+                                    <Clock size={18} />
+                                    Time & Attendance
+                                </button>
+                            )}
+                        </div>
+
+                        <button className="btn-primary" onClick={handleDownloadReport}>
+                            <Download size={18} style={{ marginRight: '0.5rem' }} /> Download
+                        </button>
+                        {props.isAdmin && (
+                            <button className="btn-primary"
+                                disabled={props.isSyncing}
+                                style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none', opacity: props.isSyncing ? 0.7 : 1 }}
+                                onClick={async () => {
+                                    if (props.onSync) {
+                                        await props.onSync();
+                                    }
+                                }}
+                            >
+                                <RefreshCw size={18} style={{ marginRight: '0.5rem', animation: props.isSyncing ? 'spin 1s linear infinite' : 'none' }} />
+                                {props.isSyncing ? 'Syncing...' : 'Sync Data'}
+                            </button>
+                        )}
+                        <button className="btn-primary" style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none' }} onClick={() => {
+                            const url = new URL(window.location.href);
+                            url.searchParams.set('refresh', new Date().getTime());
+                            window.location.href = url.toString();
+                        }}>
+                            <RotateCw size={18} style={{ marginRight: '0.5rem' }} /> Refresh
+                        </button>
+
+                        {props.isAdmin && (
+                            <button
+                                className="btn-primary"
+                                style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid var(--glass-border)', color: 'var(--accent-primary)', boxShadow: 'none' }}
+                                onClick={() => navigate('/admin')}
+                            >
+                                <Settings size={18} style={{ marginRight: '0.5rem' }} /> Admin
                             </button>
                         )}
 
-                        {/* Removed Add Files/Folder Buttons as per request */}
-                    </div>
+                        {/* Modules Dropdown */}
+                        {(props.isAdmin && alertSettings.rnd_module_enabled === 'true') && (
+                            <div style={{ position: 'relative' }}>
+                                <button
+                                    className="btn-primary"
+                                    style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid var(--glass-border)', color: '#10b981', boxShadow: 'none' }}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        setModulesMenuCoords({ top: rect.bottom + 8, left: rect.left });
+                                        setShowModulesMenu(!showModulesMenu);
+                                        setShowExecutiveMenu(false);
+                                    }}
+                                >
+                                    <Layers size={18} style={{ marginRight: '0.5rem' }} /> Modules <ChevronDown size={14} style={{ marginLeft: '0.5rem', transform: showModulesMenu ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+                                </button>
+                                {showModulesMenu && (
+                                    <div style={{
+                                        position: 'fixed',
+                                        top: `${modulesMenuCoords.top}px`,
+                                        left: `${modulesMenuCoords.left}px`,
+                                        background: 'var(--bg-secondary)',
+                                        border: '1px solid var(--glass-border)',
+                                        borderRadius: '0.75rem',
+                                        padding: '0.5rem',
+                                        boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
+                                        zIndex: 1000,
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.25rem'
+                                    }}>
+                                        <button
+                                            onClick={() => { navigate('/rnd'); setShowModulesMenu(false); }}
+                                            style={{
+                                                background: 'transparent',
+                                                border: 'none',
+                                                borderRadius: '0.5rem',
+                                                padding: '0.6rem 1rem',
+                                                color: 'var(--text-primary)',
+                                                cursor: 'pointer',
+                                                textAlign: 'left',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '0.5rem',
+                                                fontSize: '0.9rem',
+                                                whiteSpace: 'nowrap'
+                                            }}
+                                            onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.05)'}
+                                            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                                        >
+                                            <Package size={16} color="#10b981" /> R&D Lab Module
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        )}
 
-                    <button className="btn-primary" onClick={handleDownloadReport}>
-                        <Download size={18} style={{ marginRight: '0.5rem' }} /> Download
-                    </button>
-                    {props.isAdmin && (
-                        <button className="btn-primary"
-                            disabled={props.isSyncing}
-                            style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none', opacity: props.isSyncing ? 0.7 : 1 }}
-                            onClick={async () => {
-                                if (props.onSync) {
-                                    await props.onSync();
-                                }
-                            }}
-                        >
-                            <RefreshCw size={18} style={{ marginRight: '0.5rem', animation: props.isSyncing ? 'spin 1s linear infinite' : 'none' }} />
-                            {props.isSyncing ? 'Syncing...' : 'Sync Data'}
-                        </button>
-                    )}
-                    <button className="btn-primary" style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none' }} onClick={() => {
-                        // Force a hard reload to ensure new files (which change the import.meta.glob manifest) are detected
-                        const url = new URL(window.location.href);
-                        url.searchParams.set('refresh', new Date().getTime());
-                        window.location.href = url.toString();
-                    }}>
-                        <RotateCw size={18} style={{ marginRight: '0.5rem' }} /> Refresh
-                    </button>
-
-                    {props.isAdmin && (
-                        <button
-                            className="btn-primary"
-                            style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid var(--glass-border)', color: 'var(--accent-primary)', boxShadow: 'none' }}
-                            onClick={() => navigate('/admin')}
-                        >
-                            <Settings size={18} style={{ marginRight: '0.5rem' }} /> Admin
-                        </button>
-                    )}
-
-                    {/* [NEW] Modules Dropdown */}
-                    {(props.isAdmin && alertSettings.rnd_module_enabled === 'true') && (
-                        <div style={{ position: 'relative' }}>
-                            <button
-                                className="btn-primary"
-                                style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid var(--glass-border)', color: '#10b981', boxShadow: 'none' }}
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    const rect = e.currentTarget.getBoundingClientRect();
-                                    setModulesMenuCoords({ top: rect.bottom + 8, left: rect.left });
-                                    setShowModulesMenu(!showModulesMenu);
-                                    setShowExecutiveMenu(false);
-                                }}
-                            >
-                                <Layers size={18} style={{ marginRight: '0.5rem' }} /> Modules <ChevronDown size={14} style={{ marginLeft: '0.5rem', transform: showModulesMenu ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
-                            </button>
-                            {showModulesMenu && (
-                                <div style={{
-                                    position: 'fixed',
-                                    top: `${modulesMenuCoords.top}px`,
-                                    left: `${modulesMenuCoords.left}px`,
-                                    background: 'var(--bg-secondary)',
-                                    border: '1px solid var(--glass-border)',
-                                    borderRadius: '0.75rem',
-                                    padding: '0.5rem',
-                                    boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
-                                    zIndex: 1000,
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: '0.25rem'
-                                }}>
-                                    <button
-                                        onClick={() => { navigate('/rnd'); setShowModulesMenu(false); }}
-                                        style={{
-                                            background: 'transparent',
-                                            border: 'none',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.6rem 1rem',
-                                            color: 'var(--text-primary)',
-                                            cursor: 'pointer',
-                                            textAlign: 'left',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '0.5rem',
-                                            fontSize: '0.9rem',
-                                            whiteSpace: 'nowrap'
-                                        }}
-                                        onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.05)'}
-                                        onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-                                    >
-                                        <Package size={16} color="#10b981" /> R&D Lab Module
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    )}
-
-                    {/* User Profile Display */}
-                    <div style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '1rem',
-                        padding: '0.4rem 1rem',
-                        background: 'var(--glass-highlight)',
-                        border: '1px solid var(--glass-border)',
-                        borderRadius: '1rem',
-                        backdropFilter: 'blur(10px)',
-                        marginLeft: '0.5rem'
-                    }}>
+                        {/* User Profile Display */}
                         <div style={{
-                            width: '2.5rem',
-                            height: '2.5rem',
-                            borderRadius: '0.75rem',
-                            background: 'rgba(59, 130, 246, 0.1)',
-                            border: '1px solid rgba(59, 130, 246, 0.2)',
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'center',
-                            color: 'rgb(59, 130, 246)'
+                            gap: '1rem',
+                            padding: '0.4rem 1rem',
+                            background: 'var(--glass-highlight)',
+                            border: '1px solid var(--glass-border)',
+                            borderRadius: '1rem',
+                            backdropFilter: 'blur(10px)',
+                            marginLeft: '0.5rem'
                         }}>
-                            <User size={20} />
-                        </div>
-                        <div style={{ display: 'flex', flexDirection: 'column' }}>
-                            <span style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)', lineHeight: 1.2 }}>
-                                {user?.email?.split('@')[0] || 'User'}
-                            </span>
-                            <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
-                                {role || 'Staff'}
-                            </span>
-                        </div>
-                        <button
-                            onClick={logout}
-                            title="Logout"
-                            style={{
-                                marginLeft: '0.5rem',
-                                padding: '0.5rem',
-                                borderRadius: '0.5rem',
-                                background: 'rgba(239, 68, 68, 0.1)',
-                                border: '1px solid rgba(239, 68, 68, 0.2)',
-                                color: '#ef4444',
-                                cursor: 'pointer',
-                                transition: 'all 0.2s',
+                            <div style={{
+                                width: '2.5rem',
+                                height: '2.5rem',
+                                borderRadius: '0.75rem',
+                                background: 'rgba(59, 130, 246, 0.1)',
+                                border: '1px solid rgba(59, 130, 246, 0.2)',
                                 display: 'flex',
                                 alignItems: 'center',
-                                justifyContent: 'center'
-                            }}
-                            onMouseEnter={e => {
-                                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.2)';
-                                e.currentTarget.style.transform = 'scale(1.05)';
-                            }}
-                            onMouseLeave={e => {
-                                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.1)';
-                                e.currentTarget.style.transform = 'scale(1)';
+                                justifyContent: 'center',
+                                color: 'rgb(59, 130, 246)'
+                            }}>
+                                <User size={20} />
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                <span style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)', lineHeight: 1.2 }}>
+                                    {user?.email?.split('@')[0] || 'User'}
+                                </span>
+                                <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
+                                    {role || 'Staff'}
+                                </span>
+                            </div>
+                            <button
+                                onClick={logout}
+                                title="Logout"
+                                style={{
+                                    marginLeft: '0.5rem',
+                                    padding: '0.5rem',
+                                    borderRadius: '0.5rem',
+                                    background: 'rgba(239, 68, 68, 0.1)',
+                                    border: '1px solid rgba(239, 68, 68, 0.2)',
+                                    color: '#ef4444',
+                                    cursor: 'pointer',
+                                    transition: 'all 0.2s',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center'
+                                }}
+                                onMouseEnter={e => {
+                                    e.currentTarget.style.background = 'rgba(239, 68, 68, 0.2)';
+                                    e.currentTarget.style.transform = 'scale(1.05)';
+                                }}
+                                onMouseLeave={e => {
+                                    e.currentTarget.style.background = 'rgba(239, 68, 68, 0.1)';
+                                    e.currentTarget.style.transform = 'scale(1)';
+                                }}
+                            >
+                                <LogOut size={16} />
+                            </button>
+                        </div>
+                    </div>
+                </header >
+            ) : (
+                /* Compact Professional Mobile Header */
+                <header style={{
+                    marginBottom: '1.25rem',
+                    borderBottom: '1px solid var(--glass-border)',
+                    paddingBottom: '0.75rem',
+                    width: '100%'
+                }}>
+                    {/* Debug Error Banner */}
+                    {props.debugError && (
+                        <div style={{
+                            background: '#ef4444', color: 'var(--text-primary)', padding: '0.5rem',
+                            textAlign: 'center', fontWeight: 'bold', borderRadius: '0.5rem', marginBottom: '0.5rem'
+                        }}>
+                            ⚠️ {props.debugError}
+                        </div>
+                    )}
+
+                    {/* Top Row: Logo, Title, Menu Button */}
+                    <div style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.75rem',
+                        width: '100%'
+                    }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
+                            <img
+                                src={logo}
+                                alt="Nilaa Foods"
+                                style={{
+                                    height: '42px',
+                                    width: 'auto',
+                                    objectFit: 'contain',
+                                    flexShrink: 0
+                                }}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                                <h1 style={{
+                                    fontSize: '1.15rem',
+                                    fontWeight: 700,
+                                    margin: 0,
+                                    lineHeight: 1.2,
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    color: 'var(--text-primary)'
+                                }}>
+                                    Nilaa Foods & Spices
+                                </h1>
+                                <p style={{
+                                    color: 'var(--text-secondary)',
+                                    fontSize: '0.75rem',
+                                    margin: 0,
+                                    lineHeight: 1.2
+                                }}>
+                                    Executive Dashboard
+                                </p>
+                            </div>
+                        </div>
+
+                        {/* Mobile Menu Icon (Min 44x44px touch target) */}
+                        <button
+                            onClick={() => setMobileDrawerOpen(true)}
+                            aria-label="Open mobile menu"
+                            style={{
+                                minWidth: '44px',
+                                minHeight: '44px',
+                                padding: '0.5rem',
+                                borderRadius: '0.75rem',
+                                background: 'var(--glass-highlight)',
+                                border: '1px solid var(--glass-border)',
+                                color: 'var(--text-primary)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                flexShrink: 0
                             }}
                         >
-                            <LogOut size={16} />
+                            <Menu size={22} />
                         </button>
                     </div>
-                </div>
-            </header >
+
+                    {/* Second Row: Reporting Period & Sync Status */}
+                    <div style={{
+                        marginTop: '0.6rem',
+                        paddingTop: '0.5rem',
+                        borderTop: '1px solid var(--glass-border)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: '0.75rem',
+                        color: 'var(--text-secondary)',
+                        flexWrap: 'wrap',
+                        gap: '0.35rem'
+                    }}>
+                        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                            {activeTab === 'production'
+                                ? `${selectedMonth} Production`
+                                : `${selectedMonth} Report • ${filteredTransactions.length} Txns`
+                            }
+                        </span>
+                        <div style={{ display: 'flex', gap: '0.5rem', fontSize: '0.7rem' }}>
+                            {lastUpdatedInfo.production && (
+                                <span style={{ color: '#f59e0b', fontWeight: 600 }}>
+                                    Prod: {formatLastUpdated(lastUpdatedInfo.production)}
+                                </span>
+                            )}
+                            {lastUpdatedInfo.sales && (
+                                <span style={{ color: '#10b981', fontWeight: 600 }}>
+                                    Sales: {formatLastUpdated(lastUpdatedInfo.sales)}
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                </header>
+            )}
+
+            {/* Accessible Mobile Menu Drawer */}
+            {mobileDrawerOpen && createPortal(
+                <div
+                    style={{
+                        position: 'fixed',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        width: '100%',
+                        height: '100vh',
+                        zIndex: 10000,
+                        background: 'rgba(0, 0, 0, 0.6)',
+                        backdropFilter: 'blur(4px)',
+                        display: 'flex',
+                        justifyContent: 'flex-end',
+                        animation: 'fadeIn 0.2s ease-out'
+                    }}
+                    onClick={() => setMobileDrawerOpen(false)}
+                >
+                    <div
+                        style={{
+                            width: '100%',
+                            maxWidth: '340px',
+                            height: '100%',
+                            background: 'var(--bg-secondary)',
+                            borderLeft: '1px solid var(--glass-border)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            boxShadow: '-10px 0 25px rgba(0, 0, 0, 0.5)',
+                            padding: '1.25rem',
+                            overflowY: 'auto',
+                            boxSizing: 'border-box'
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        {/* Drawer Header: User Profile & Close Button */}
+                        <div style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            paddingBottom: '1rem',
+                            borderBottom: '1px solid var(--glass-border)',
+                            marginBottom: '1rem'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                <div style={{
+                                    width: '2.5rem',
+                                    height: '2.5rem',
+                                    borderRadius: '0.75rem',
+                                    background: 'rgba(59, 130, 246, 0.1)',
+                                    border: '1px solid rgba(59, 130, 246, 0.2)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: 'rgb(59, 130, 246)'
+                                }}>
+                                    <User size={20} />
+                                </div>
+                                <div>
+                                    <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.2 }}>
+                                        {user?.email?.split('@')[0] || 'User'}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
+                                        {role || 'Staff'}
+                                    </div>
+                                </div>
+                            </div>
+                            <button
+                                onClick={() => setMobileDrawerOpen(false)}
+                                aria-label="Close menu"
+                                style={{
+                                    minWidth: '44px',
+                                    minHeight: '44px',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: 'var(--text-secondary)',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    borderRadius: '0.5rem'
+                                }}
+                            >
+                                <X size={22} />
+                            </button>
+                        </div>
+
+                        {/* Actions List (Each min 44x44px touch target) */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', flex: 1 }}>
+                            {/* 1. Theme Toggle */}
+                            <button
+                                onClick={() => { toggleTheme(); }}
+                                style={{
+                                    minHeight: '44px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    background: 'var(--glass-highlight)',
+                                    border: '1px solid var(--glass-border)',
+                                    borderRadius: '0.75rem',
+                                    padding: '0.75rem 1rem',
+                                    color: 'var(--text-primary)',
+                                    fontSize: '0.9rem',
+                                    fontWeight: 500,
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                {theme === 'dark' ? <Sun size={18} color="#fbbf24" /> : <Moon size={18} color="#60a5fa" />}
+                                <span>Theme: {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+                            </button>
+
+                            {/* 2. Time & Attendance */}
+                            {canAccessAttendance && (
+                                <button
+                                    onClick={() => { setMobileDrawerOpen(false); navigate('/attendance'); }}
+                                    style={{
+                                        minHeight: '44px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.75rem',
+                                        background: 'var(--glass-highlight)',
+                                        border: '1px solid var(--glass-border)',
+                                        borderRadius: '0.75rem',
+                                        padding: '0.75rem 1rem',
+                                        color: 'var(--text-primary)',
+                                        fontSize: '0.9rem',
+                                        fontWeight: 500,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    <Clock size={18} color="#38bdf8" />
+                                    <span>Time & Attendance</span>
+                                </button>
+                            )}
+
+                            {/* 3. Download Report */}
+                            <button
+                                onClick={() => { setMobileDrawerOpen(false); handleDownloadReport(); }}
+                                style={{
+                                    minHeight: '44px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    background: 'linear-gradient(135deg, var(--accent-primary), #2563eb)',
+                                    border: 'none',
+                                    borderRadius: '0.75rem',
+                                    padding: '0.75rem 1rem',
+                                    color: 'white',
+                                    fontSize: '0.9rem',
+                                    fontWeight: 600,
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                <Download size={18} />
+                                <span>Download Report</span>
+                            </button>
+
+                            {/* 4. Sync Data */}
+                            {props.isAdmin && (
+                                <button
+                                    disabled={props.isSyncing}
+                                    onClick={async () => {
+                                        if (props.onSync) {
+                                            await props.onSync();
+                                        }
+                                    }}
+                                    style={{
+                                        minHeight: '44px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.75rem',
+                                        background: 'var(--glass-highlight)',
+                                        border: '1px solid var(--glass-border)',
+                                        borderRadius: '0.75rem',
+                                        padding: '0.75rem 1rem',
+                                        color: 'var(--text-primary)',
+                                        fontSize: '0.9rem',
+                                        fontWeight: 500,
+                                        cursor: 'pointer',
+                                        opacity: props.isSyncing ? 0.7 : 1
+                                    }}
+                                >
+                                    <RefreshCw size={18} style={{ animation: props.isSyncing ? 'spin 1s linear infinite' : 'none' }} />
+                                    <span>{props.isSyncing ? 'Syncing...' : 'Sync Data'}</span>
+                                </button>
+                            )}
+
+                            {/* 5. Refresh */}
+                            <button
+                                onClick={() => {
+                                    setMobileDrawerOpen(false);
+                                    const url = new URL(window.location.href);
+                                    url.searchParams.set('refresh', new Date().getTime());
+                                    window.location.href = url.toString();
+                                }}
+                                style={{
+                                    minHeight: '44px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    background: 'var(--glass-highlight)',
+                                    border: '1px solid var(--glass-border)',
+                                    borderRadius: '0.75rem',
+                                    padding: '0.75rem 1rem',
+                                    color: 'var(--text-primary)',
+                                    fontSize: '0.9rem',
+                                    fontWeight: 500,
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                <RotateCw size={18} />
+                                <span>Refresh Dashboard</span>
+                            </button>
+
+                            {/* 6. Admin Panel */}
+                            {props.isAdmin && (
+                                <button
+                                    onClick={() => { setMobileDrawerOpen(false); navigate('/admin'); }}
+                                    style={{
+                                        minHeight: '44px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.75rem',
+                                        background: 'rgba(59, 130, 246, 0.1)',
+                                        border: '1px solid var(--glass-border)',
+                                        borderRadius: '0.75rem',
+                                        padding: '0.75rem 1rem',
+                                        color: 'var(--accent-primary)',
+                                        fontSize: '0.9rem',
+                                        fontWeight: 600,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    <Settings size={18} />
+                                    <span>Admin Console</span>
+                                </button>
+                            )}
+
+                            {/* 7. Modules / R&D Lab */}
+                            {(props.isAdmin && alertSettings.rnd_module_enabled === 'true') && (
+                                <button
+                                    onClick={() => { setMobileDrawerOpen(false); navigate('/rnd'); }}
+                                    style={{
+                                        minHeight: '44px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.75rem',
+                                        background: 'rgba(16, 185, 129, 0.1)',
+                                        border: '1px solid var(--glass-border)',
+                                        borderRadius: '0.75rem',
+                                        padding: '0.75rem 1rem',
+                                        color: '#10b981',
+                                        fontSize: '0.9rem',
+                                        fontWeight: 600,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    <Package size={18} />
+                                    <span>R&D Lab Module</span>
+                                </button>
+                            )}
+                        </div>
+
+                        {/* Logout Button */}
+                        <div style={{ borderTop: '1px solid var(--glass-border)', paddingTop: '1rem', marginTop: 'auto' }}>
+                            <button
+                                onClick={() => { setMobileDrawerOpen(false); logout(); }}
+                                style={{
+                                    minHeight: '44px',
+                                    width: '100%',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '0.75rem',
+                                    background: 'rgba(239, 68, 68, 0.1)',
+                                    border: '1px solid rgba(239, 68, 68, 0.25)',
+                                    borderRadius: '0.75rem',
+                                    padding: '0.75rem 1rem',
+                                    color: '#ef4444',
+                                    fontSize: '0.9rem',
+                                    fontWeight: 600,
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                <LogOut size={18} />
+                                <span>Logout</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>,
+                document.body
+            )}
 
             {/* Year Selectors */}
-            <div style={{ marginBottom: '1rem', display: 'flex', gap: '0.5rem' }}>
+            <div style={{ marginBottom: '1rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 {['2025', '2026'].map(year => (
                     <button
                         key={year}
@@ -2081,7 +2446,7 @@ const Dashboard = (props) => {
             </div>
 
             {/* Month Selectors (All 12 Months) */}
-            <div style={{ marginBottom: '1.5rem', display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.5rem' }}>
+            <div className="touch-scroll-row custom-scrollbar" style={{ marginBottom: '1.5rem', display: 'flex', gap: '0.5rem', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: '0.5rem', width: '100%', maxWidth: '100%' }}>
                 {['Overall', ...["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(m => m + ' ' + selectedYear)].map(month => (
                     <button
                         key={month}
@@ -2094,6 +2459,8 @@ const Dashboard = (props) => {
                             borderRadius: '2rem',
                             cursor: 'pointer',
                             whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                            minHeight: '38px',
                             fontSize: '0.875rem',
                             transition: 'all 0.2s',
                             fontWeight: selectedMonth === month ? '600' : '400'
@@ -2105,12 +2472,12 @@ const Dashboard = (props) => {
             </div >
 
             {/* Navigation Tabs */}
-            <div className="custom-scrollbar" style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '1rem' : '2rem', borderBottom: '1px solid var(--glass-border)', marginBottom: '2rem', overflowX: 'auto', paddingBottom: '0.5rem' }}>
+            <div className="touch-scroll-row custom-scrollbar" style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '0.75rem' : '2rem', borderBottom: '1px solid var(--glass-border)', marginBottom: '2rem', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: '0.5rem', width: '100%', maxWidth: '100%' }}>
                 {hasPermission('dashboard.overview') && (
                     <button
                         onClick={() => setActiveTab('overview')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'overview' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'overview' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'overview' ? 600 : 400
@@ -2124,7 +2491,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('sales')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'sales' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'sales' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'sales' ? 600 : 400
@@ -2138,7 +2505,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('expenses')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'expenses' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'expenses' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'expenses' ? 600 : 400
@@ -2152,7 +2519,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('procurement')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'procurement' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'procurement' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'procurement' ? 600 : 400
@@ -2168,7 +2535,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('stock')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'stock' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'stock' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'stock' ? 600 : 400
@@ -2182,7 +2549,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('production')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'production' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'production' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'production' ? 600 : 400
@@ -2196,7 +2563,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('batch_management')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'batch_management' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'batch_management' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'batch_management' ? 600 : 400
@@ -2210,7 +2577,7 @@ const Dashboard = (props) => {
                     <button
                         onClick={() => setActiveTab('insights')}
                         style={{
-                            background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                            background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                             color: activeTab === 'insights' ? 'var(--accent-primary)' : 'var(--text-secondary)',
                             borderBottom: activeTab === 'insights' ? '2px solid var(--accent-primary)' : '2px solid transparent',
                             cursor: 'pointer', fontSize: '1rem', fontWeight: activeTab === 'insights' ? 600 : 400
@@ -2250,7 +2617,7 @@ const Dashboard = (props) => {
                                 setShowExecutiveMenu(!showExecutiveMenu);
                             }}
                             style={{
-                                background: 'none', border: 'none', padding: isMobile ? '0.5rem 0.25rem' : '0.5rem 0',
+                                background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
                                 color: ['ytd', 'profitHub', 'investments'].includes(activeTab) ? 'var(--accent-primary)' : 'var(--text-secondary)',
                                 borderBottom: ['ytd', 'profitHub', 'investments'].includes(activeTab) ? '2px solid var(--accent-primary)' : '2px solid transparent',
                                 cursor: 'pointer', fontSize: '1rem', fontWeight: ['ytd', 'profitHub', 'investments'].includes(activeTab) ? 600 : 400,
@@ -2262,92 +2629,230 @@ const Dashboard = (props) => {
                             <ChevronDown size={14} style={{ transform: showExecutiveMenu ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
                         </button>
                         
-                        {showExecutiveMenu && (
-                            <div style={{
-                                position: 'fixed',
-                                top: `${menuCoords.top}px`,
-                                left: `${menuCoords.left}px`,
-                                background: 'var(--bg-secondary)',
-                                border: '1px solid var(--glass-border)',
-                                borderRadius: '0.75rem',
-                                padding: '0.5rem',
-                                zIndex: 9999,
-                                boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.5)',
-                                minWidth: '180px',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '0.25rem'
-                            }}>
-                                {(isAdmin || hasPermission('dashboard.ytd')) && (
-                                    <button
-                                        onClick={() => { setActiveTab('ytd'); setShowExecutiveMenu(false); }}
+                        {showExecutiveMenu && typeof document !== 'undefined' && createPortal(
+                            isMobile ? (
+                                <div 
+                                    style={{ 
+                                        position: 'fixed', 
+                                        inset: 0, 
+                                        zIndex: 99999, 
+                                        background: 'rgba(0,0,0,0.65)', 
+                                        backdropFilter: 'blur(4px)', 
+                                        display: 'flex', 
+                                        flexDirection: 'column', 
+                                        justifyContent: 'flex-end',
+                                        WebkitTapHighlightColor: 'transparent'
+                                    }}
+                                    onClick={() => setShowExecutiveMenu(false)}
+                                >
+                                    <div 
                                         style={{
-                                            background: activeTab === 'ytd' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.6rem 1rem',
-                                            color: activeTab === 'ytd' ? '#3b82f6' : 'var(--text-primary)',
-                                            fontWeight: activeTab === 'ytd' ? 600 : 400,
-                                            cursor: 'pointer',
-                                            textAlign: 'left',
-                                            fontSize: '0.9rem',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '0.5rem',
-                                            transition: 'all 0.2s'
+                                            background: 'var(--bg-secondary)',
+                                            borderTop: '1px solid var(--glass-border)',
+                                            borderTopLeftRadius: '1.25rem',
+                                            borderTopRightRadius: '1.25rem',
+                                            padding: '1.25rem',
+                                            paddingBottom: 'calc(1.5rem + env(safe-area-inset-bottom, 0px))',
+                                            boxShadow: '0 -10px 25px -5px rgba(0, 0, 0, 0.5)',
+                                            maxHeight: '80vh',
+                                            overflowY: 'auto'
                                         }}
+                                        onClick={e => e.stopPropagation()}
                                     >
-                                        <TrendingUp size={16} />
-                                        YTD Analysis
-                                    </button>
-                                )}
-                                {(isAdmin || hasPermission('dashboard.profitHub')) && (
-                                    <button
-                                        onClick={() => { setActiveTab('profitHub'); setShowExecutiveMenu(false); }}
+                                        <div style={{ width: '40px', height: '4px', borderRadius: '2px', background: 'var(--text-secondary)', opacity: 0.4, margin: '0 auto 1rem auto' }} />
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '1.1rem', color: 'var(--text-primary)' }}>
+                                                <Briefcase size={20} color="#3b82f6" />
+                                                Executive Operations
+                                            </div>
+                                            <button 
+                                                onClick={() => setShowExecutiveMenu(false)}
+                                                style={{ background: 'var(--glass-highlight)', border: 'none', color: 'var(--text-secondary)', width: '32px', height: '32px', borderRadius: '50%', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                            >
+                                                <X size={18} />
+                                            </button>
+                                        </div>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                                            {(isAdmin || hasPermission('dashboard.ytd')) && (
+                                                <button
+                                                    onClick={() => { setActiveTab('ytd'); setShowExecutiveMenu(false); }}
+                                                    style={{
+                                                        background: activeTab === 'ytd' ? 'rgba(59, 130, 246, 0.15)' : 'var(--glass-highlight)',
+                                                        border: `1px solid ${activeTab === 'ytd' ? '#3b82f6' : 'var(--glass-border)'}`,
+                                                        borderRadius: '0.75rem',
+                                                        padding: '0.9rem 1rem',
+                                                        color: activeTab === 'ytd' ? '#3b82f6' : 'var(--text-primary)',
+                                                        fontWeight: activeTab === 'ytd' ? 600 : 500,
+                                                        cursor: 'pointer',
+                                                        textAlign: 'left',
+                                                        fontSize: '0.95rem',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.75rem',
+                                                        minHeight: '48px',
+                                                        transition: 'all 0.2s'
+                                                    }}
+                                                >
+                                                    <TrendingUp size={20} color="#3b82f6" />
+                                                    <div>
+                                                        <div style={{ fontWeight: 600 }}>YTD Analysis</div>
+                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>Year-to-date business performance & margins</div>
+                                                    </div>
+                                                </button>
+                                            )}
+                                            {(isAdmin || hasPermission('dashboard.profitHub')) && (
+                                                <button
+                                                    onClick={() => { setActiveTab('profitHub'); setShowExecutiveMenu(false); }}
+                                                    style={{
+                                                        background: activeTab === 'profitHub' ? 'rgba(59, 130, 246, 0.15)' : 'var(--glass-highlight)',
+                                                        border: `1px solid ${activeTab === 'profitHub' ? '#3b82f6' : 'var(--glass-border)'}`,
+                                                        borderRadius: '0.75rem',
+                                                        padding: '0.9rem 1rem',
+                                                        color: activeTab === 'profitHub' ? '#3b82f6' : 'var(--text-primary)',
+                                                        fontWeight: activeTab === 'profitHub' ? 600 : 500,
+                                                        cursor: 'pointer',
+                                                        textAlign: 'left',
+                                                        fontSize: '0.95rem',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.75rem',
+                                                        minHeight: '48px',
+                                                        transition: 'all 0.2s'
+                                                    }}
+                                                >
+                                                    <Target size={20} color="#10b981" />
+                                                    <div>
+                                                        <div style={{ fontWeight: 600 }}>Profit Hub</div>
+                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>Executive profit command & distribution</div>
+                                                    </div>
+                                                </button>
+                                            )}
+                                            {(isAdmin || hasPermission('dashboard.investments')) && (
+                                                <button
+                                                    onClick={() => { setActiveTab('investments'); setShowExecutiveMenu(false); }}
+                                                    style={{
+                                                        background: activeTab === 'investments' ? 'rgba(59, 130, 246, 0.15)' : 'var(--glass-highlight)',
+                                                        border: `1px solid ${activeTab === 'investments' ? '#3b82f6' : 'var(--glass-border)'}`,
+                                                        borderRadius: '0.75rem',
+                                                        padding: '0.9rem 1rem',
+                                                        color: activeTab === 'investments' ? '#3b82f6' : 'var(--text-primary)',
+                                                        fontWeight: activeTab === 'investments' ? 600 : 500,
+                                                        cursor: 'pointer',
+                                                        textAlign: 'left',
+                                                        fontSize: '0.95rem',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.75rem',
+                                                        minHeight: '48px',
+                                                        transition: 'all 0.2s'
+                                                    }}
+                                                >
+                                                    <Briefcase size={20} color="#f59e0b" />
+                                                    <div>
+                                                        <div style={{ fontWeight: 600 }}>Investments</div>
+                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>Capital tracking & partner investment records</div>
+                                                    </div>
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            ) : (
+                                <div 
+                                    style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+                                    onClick={() => setShowExecutiveMenu(false)}
+                                >
+                                    <div 
                                         style={{
-                                            background: activeTab === 'profitHub' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.6rem 1rem',
-                                            color: activeTab === 'profitHub' ? '#3b82f6' : 'var(--text-primary)',
-                                            fontWeight: activeTab === 'profitHub' ? 600 : 400,
-                                            cursor: 'pointer',
-                                            textAlign: 'left',
-                                            fontSize: '0.9rem',
+                                            position: 'fixed',
+                                            top: `${menuCoords.top}px`,
+                                            left: `${Math.max(10, Math.min(menuCoords.left, window.innerWidth - 195))}px`,
+                                            background: 'var(--bg-secondary)',
+                                            border: '1px solid var(--glass-border)',
+                                            borderRadius: '0.75rem',
+                                            padding: '0.5rem',
+                                            zIndex: 99999,
+                                            boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.5)',
+                                            minWidth: '180px',
                                             display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '0.5rem',
-                                            transition: 'all 0.2s'
+                                            flexDirection: 'column',
+                                            gap: '0.25rem'
                                         }}
+                                        onClick={e => e.stopPropagation()}
                                     >
-                                        <Target size={16} />
-                                        Profit Hub
-                                    </button>
-                                )}
-                                {(isAdmin || hasPermission('dashboard.investments')) && (
-                                    <button
-                                        onClick={() => { setActiveTab('investments'); setShowExecutiveMenu(false); }}
-                                        style={{
-                                            background: activeTab === 'investments' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.6rem 1rem',
-                                            color: activeTab === 'investments' ? '#3b82f6' : 'var(--text-primary)',
-                                            fontWeight: activeTab === 'investments' ? 600 : 400,
-                                            cursor: 'pointer',
-                                            textAlign: 'left',
-                                            fontSize: '0.9rem',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '0.5rem',
-                                            transition: 'all 0.2s'
-                                        }}
-                                    >
-                                        <Briefcase size={16} />
-                                        Investments
-                                    </button>
-                                )}
-                            </div>
+                                        {(isAdmin || hasPermission('dashboard.ytd')) && (
+                                            <button
+                                                onClick={() => { setActiveTab('ytd'); setShowExecutiveMenu(false); }}
+                                                style={{
+                                                    background: activeTab === 'ytd' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                                    border: 'none',
+                                                    borderRadius: '0.5rem',
+                                                    padding: '0.6rem 1rem',
+                                                    color: activeTab === 'ytd' ? '#3b82f6' : 'var(--text-primary)',
+                                                    fontWeight: activeTab === 'ytd' ? 600 : 400,
+                                                    cursor: 'pointer',
+                                                    textAlign: 'left',
+                                                    fontSize: '0.9rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.5rem',
+                                                    transition: 'all 0.2s'
+                                                }}
+                                            >
+                                                <TrendingUp size={16} />
+                                                YTD Analysis
+                                            </button>
+                                        )}
+                                        {(isAdmin || hasPermission('dashboard.profitHub')) && (
+                                            <button
+                                                onClick={() => { setActiveTab('profitHub'); setShowExecutiveMenu(false); }}
+                                                style={{
+                                                    background: activeTab === 'profitHub' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                                    border: 'none',
+                                                    borderRadius: '0.5rem',
+                                                    padding: '0.6rem 1rem',
+                                                    color: activeTab === 'profitHub' ? '#3b82f6' : 'var(--text-primary)',
+                                                    fontWeight: activeTab === 'profitHub' ? 600 : 400,
+                                                    cursor: 'pointer',
+                                                    textAlign: 'left',
+                                                    fontSize: '0.9rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.5rem',
+                                                    transition: 'all 0.2s'
+                                                }}
+                                            >
+                                                <Target size={16} />
+                                                Profit Hub
+                                            </button>
+                                        )}
+                                        {(isAdmin || hasPermission('dashboard.investments')) && (
+                                            <button
+                                                onClick={() => { setActiveTab('investments'); setShowExecutiveMenu(false); }}
+                                                style={{
+                                                    background: activeTab === 'investments' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                                    border: 'none',
+                                                    borderRadius: '0.5rem',
+                                                    padding: '0.6rem 1rem',
+                                                    color: activeTab === 'investments' ? '#3b82f6' : 'var(--text-primary)',
+                                                    fontWeight: activeTab === 'investments' ? 600 : 400,
+                                                    cursor: 'pointer',
+                                                    textAlign: 'left',
+                                                    fontSize: '0.9rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.5rem',
+                                                    transition: 'all 0.2s'
+                                                }}
+                                            >
+                                                <Briefcase size={16} />
+                                                Investments
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            ),
+                            document.body
                         )}
                     </div>
                 )}
@@ -2561,7 +3066,7 @@ const Dashboard = (props) => {
                                         </button>
                                     </div>
 
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
                                         {alerts.map(alert => {
                                             const isCritical = alert.type === 'critical';
                                             return (
@@ -2667,7 +3172,7 @@ const Dashboard = (props) => {
                                             <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', padding: '1rem 0' }}>No active batches registered. Click "Open Batch ERP" to generate one.</div>
                                         ) : (
                                             batchSummary.recentBatches.map(b => (
-                                                <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.02)', padding: '0.6rem 1rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', fontSize: '0.825rem' }}>
+                                                <div key={b.id} style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', background: 'rgba(255,255,255,0.02)', padding: '0.6rem 1rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', fontSize: '0.825rem', gap: isMobile ? '0.5rem' : '1rem' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                                                         <strong style={{ color: 'var(--text-primary)' }}>{b.batch_number}</strong>
                                                         <span style={{ color: 'var(--text-secondary)' }}>Product: {b.product_code}</span>
@@ -2917,7 +3422,7 @@ const Dashboard = (props) => {
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxHeight: '200px', overflowY: 'auto' }}>
                                                 {materialStats.salesDetails.slice(0, 8).map((item, idx) => {
                                                     const nameUpper = (item.name || '').toUpperCase();
-                                                    const isProcessed = nameUpper.includes('PASTE') || (nameUpper.includes('PEELED') && !nameUpper.includes('PROCESSED'));
+                                                    const isProcessed = nameUpper.includes('PASTE') || nameUpper.includes('PEELED') || nameUpper.includes('PROCESSED');
                                                     const dotColor = isProcessed ? '#f472b6' : '#22d3ee';
                                                     console.log(`SalesItem: ${item.name} | Processed: ${isProcessed} | Color: ${dotColor}`);
                                                     return (
@@ -2996,9 +3501,25 @@ const Dashboard = (props) => {
             {
                 activeTab === 'sales' && (
                     <div className="glass-panel" style={{ padding: '1.5rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                            <h3>Sales Transactions</h3>
-                            <div style={{ display: 'flex', gap: '0.5rem', background: 'var(--glass-highlight)', padding: '0.25rem', borderRadius: '0.5rem' }}>
+                        <div style={{ 
+                            display: 'flex', 
+                            flexDirection: isMobile ? 'column' : 'row',
+                            alignItems: isMobile ? 'flex-start' : 'center',
+                            gap: isMobile ? '1rem' : '0',
+                            justifyContent: 'space-between', 
+                            marginBottom: '1.5rem' 
+                        }}>
+                            <h3 style={{ margin: 0 }}>Sales Transactions</h3>
+                            <div className="touch-scroll-row" style={{ 
+                                display: 'flex', 
+                                gap: '0.5rem', 
+                                background: 'var(--glass-highlight)', 
+                                padding: '0.25rem', 
+                                borderRadius: '0.5rem',
+                                maxWidth: '100%',
+                                overflowX: 'auto',
+                                WebkitOverflowScrolling: 'touch'
+                            }}>
                                 <button
                                     onClick={() => setSalesViewMode('summary')}
                                     style={{
@@ -3196,18 +3717,18 @@ const Dashboard = (props) => {
                                             🔍 Find Gaps
                                         </button>
                                     </div>
-                                    <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                                    <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', width: isMobile ? '100%' : 'auto' }}>
                                         <input 
                                             type="text" 
                                             placeholder="Search invoice or customer..." 
                                             value={invoiceSearch}
                                             onChange={(e) => setInvoiceSearch(e.target.value)}
-                                            style={{ padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', background: 'var(--bg-primary)', color: 'var(--text-primary)', minWidth: '250px' }}
+                                            style={{ padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', background: 'var(--bg-primary)', color: 'var(--text-primary)', minWidth: isMobile ? '0' : '250px', flex: isMobile ? '1 1 180px' : 'none', boxSizing: 'border-box' }}
                                         />
                                         <select 
                                             value={invoiceSort} 
                                             onChange={(e) => setInvoiceSort(e.target.value)}
-                                            style={{ padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', background: 'var(--bg-primary)', color: 'var(--text-primary)', cursor: 'pointer' }}
+                                            style={{ padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid var(--glass-border)', background: 'var(--bg-primary)', color: 'var(--text-primary)', cursor: 'pointer', flex: isMobile ? '1 1 120px' : 'none' }}
                                         >
                                             <optgroup label="Date Wise">
                                                 <option value="date_desc">Date: Newest First</option>
@@ -3564,10 +4085,17 @@ const Dashboard = (props) => {
             {
                 activeTab === 'expenses' && (
                     <div className="animate-fade-in responsive-sidebar-layout">
-                        <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, maxWidth: '100%' }}>
+                            <div style={{ 
+                                display: 'flex', 
+                                flexDirection: isMobile ? 'column' : 'row', 
+                                alignItems: isMobile ? 'stretch' : 'center', 
+                                justifyContent: 'space-between', 
+                                gap: isMobile ? '0.75rem' : '1rem', 
+                                marginBottom: '1rem' 
+                            }}>
                                 <h2 style={{ margin: 0 }}>Expense Records</h2>
-                                <div style={{ position: 'relative' }}>
+                                <div style={{ position: 'relative', width: isMobile ? '100%' : 'auto' }}>
                                     <Search size={16} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
                                     <input
                                         type="text"
@@ -3581,7 +4109,8 @@ const Dashboard = (props) => {
                                             borderRadius: '0.5rem',
                                             color: 'var(--text-primary)',
                                             outline: 'none',
-                                            width: '250px'
+                                            width: isMobile ? '100%' : '250px',
+                                            boxSizing: 'border-box'
                                         }}
                                     />
                                 </div>
@@ -3592,13 +4121,19 @@ const Dashboard = (props) => {
                                 display: 'flex', 
                                 flexDirection: isMobile ? 'column' : 'row',
                                 gap: '1.5rem', 
-                                marginBottom: '1.5rem' 
+                                marginBottom: '1.5rem',
+                                width: '100%',
+                                boxSizing: 'border-box'
                             }}>
                                 {/* Left: Total Summary */}
                                 <div style={{
-                                    flex: '1 1 300px',
+                                    flex: isMobile ? '1 1 100%' : '1 1 300px',
+                                    width: '100%',
+                                    maxWidth: '100%',
+                                    boxSizing: 'border-box',
+                                    minWidth: 0,
                                     background: 'var(--glass-highlight)',
-                                    padding: '2rem',
+                                    padding: isMobile ? '1.25rem' : '2rem',
                                     borderRadius: '1rem',
                                     border: '1px solid var(--danger)',
                                     boxShadow: '0 4px 6px -2px rgba(239, 68, 68, 0.05)',
@@ -3613,14 +4148,14 @@ const Dashboard = (props) => {
                                             <IndianRupee size={24} color="#ef4444" />
                                         </div>
                                     </div>
-                                    <div style={{ fontSize: isMobile ? '2rem' : '2.5rem', fontWeight: 'bold', color: 'var(--danger)', lineHeight: 1 }}>{formatCurrency(grandTotalExpenses)}</div>
+                                    <div style={{ fontSize: isMobile ? '1.75rem' : '2.5rem', fontWeight: 'bold', color: 'var(--danger)', lineHeight: 1.1, wordBreak: 'break-word' }}>{formatCurrency(grandTotalExpenses)}</div>
                                     <div style={{ marginTop: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
                                         {expenseChartData.length} Categories Tracked
                                     </div>
                                     <div style={{
                                         marginTop: '1.5rem',
                                         display: 'grid',
-                                        gridTemplateColumns: '1fr 1fr',
+                                        gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr',
                                         width: '100%',
                                         gap: isMobile ? '0.75rem' : '1rem',
                                         borderTop: '1px solid rgba(239, 68, 68, 0.2)',
@@ -3628,23 +4163,29 @@ const Dashboard = (props) => {
                                     }}>
                                         <div style={{ background: 'rgba(249, 115, 22, 0.05)', padding: '0.75rem', borderRadius: '0.5rem', border: '1px solid rgba(249, 115, 22, 0.2)' }}>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>Raw Materials</div>
-                                            <div style={{ fontSize: '1.25rem', fontWeight: 600, color: '#f97316' }}>{formatCurrency(rawMaterialExpenses)}</div>
+                                            <div style={{ fontSize: isMobile ? '1.125rem' : '1.25rem', fontWeight: 600, color: '#f97316', wordBreak: 'break-word' }}>{formatCurrency(rawMaterialExpenses)}</div>
                                         </div>
-                                        <div style={{ flex: 1, background: 'rgba(168, 85, 247, 0.05)', padding: '0.75rem', borderRadius: '0.5rem', border: '1px solid rgba(168, 85, 247, 0.2)' }}>
+                                        <div style={{ background: 'rgba(168, 85, 247, 0.05)', padding: '0.75rem', borderRadius: '0.5rem', border: '1px solid rgba(168, 85, 247, 0.2)' }}>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>All Other Expenses</div>
-                                            <div style={{ fontSize: '1.25rem', fontWeight: 600, color: '#a855f7' }}>{formatCurrency(grandTotalExpenses - rawMaterialExpenses)}</div>
+                                            <div style={{ fontSize: isMobile ? '1.125rem' : '1.25rem', fontWeight: 600, color: '#a855f7', wordBreak: 'break-word' }}>{formatCurrency(grandTotalExpenses - rawMaterialExpenses)}</div>
                                         </div>
                                     </div>
                                 </div>
 
                                 {/* Right: Distribution Chart */}
                                 <div style={{
-                                    flex: '1 1 300px',
+                                    flex: isMobile ? '1 1 100%' : '1 1 300px',
+                                    width: '100%',
+                                    maxWidth: '100%',
+                                    boxSizing: 'border-box',
+                                    minWidth: 0,
                                     background: 'var(--glass-highlight)',
                                     borderRadius: '1rem',
                                     border: '1px solid var(--glass-border)',
-                                    minHeight: '250px',
-                                    position: 'relative'
+                                    height: isMobile ? '300px' : '280px',
+                                    minHeight: isMobile ? '300px' : '250px',
+                                    position: 'relative',
+                                    padding: isMobile ? '0.5rem' : '1rem'
                                 }}>
                                     <ResponsiveContainer width="100%" height="100%">
                                         <PieChart>
@@ -3652,16 +4193,19 @@ const Dashboard = (props) => {
                                                 data={expenseChartData}
                                                 cx="50%"
                                                 cy="50%"
-                                                innerRadius={60}
-                                                outerRadius={80}
+                                                innerRadius={isMobile ? 38 : 60}
+                                                outerRadius={isMobile ? 62 : 80}
                                                 paddingAngle={5}
                                                 dataKey="value"
                                                 stroke="none"
-                                                label={({ cx, x, y, name, percent }) => (
-                                                    <text x={x} y={y} fill="var(--text-secondary)" textAnchor={x > cx ? 'start' : 'end'} dominantBaseline="central" style={{ fontSize: '10px', fontWeight: 500 }}>
-                                                        {`${name} ${(percent * 100).toFixed(0)}%`}
-                                                    </text>
-                                                )}
+                                                label={({ cx, x, y, name, percent }) => {
+                                                    const displayName = isMobile && name && name.length > 8 ? `${name.slice(0, 7)}…` : name;
+                                                    return (
+                                                        <text x={x} y={y} fill="var(--text-secondary)" textAnchor={x > cx ? 'start' : 'end'} dominantBaseline="central" style={{ fontSize: isMobile ? '9px' : '10px', fontWeight: 500 }}>
+                                                            {`${displayName} ${(percent * 100).toFixed(0)}%`}
+                                                        </text>
+                                                    );
+                                                }}
                                                 labelLine={{ stroke: 'var(--text-secondary)', strokeWidth: 1 }}
                                             >
                                                 {expenseChartData.map((entry, index) => (
@@ -3680,27 +4224,30 @@ const Dashboard = (props) => {
                                         position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
                                         textAlign: 'center', pointerEvents: 'none'
                                     }}>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Expenses</div>
-                                        <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Distribution</div>
+                                        <div style={{ fontSize: isMobile ? '0.7rem' : '0.75rem', color: 'var(--text-secondary)' }}>Expenses</div>
+                                        <div style={{ fontWeight: 600, fontSize: isMobile ? '0.8rem' : '0.9rem', color: 'var(--text-primary)' }}>Distribution</div>
                                     </div>
                                 </div>
                             </div>
 
                             {/* Expense Metrics [MOVED DOWN] */}
-                            <div style={{
+                            <div className="touch-scroll-row" style={{
                                 display: 'flex',
                                 flexWrap: 'nowrap',
                                 overflowX: 'auto',
+                                WebkitOverflowScrolling: 'touch',
                                 paddingBottom: '0.5rem',
                                 gap: '1rem',
-                                marginBottom: '1.5rem'
+                                marginBottom: '1.5rem',
+                                width: '100%',
+                                boxSizing: 'border-box'
                             }}>
                                 {/* Raw Material & Water Combined Box */}
                                 <div
                                     onClick={() => setSelectedExpenseCategory(prev => prev === 'Material' ? null : 'Material')}
                                     style={{
-                                        flex: '1 1 auto',
-                                        minWidth: 'max-content',
+                                        flex: '0 0 auto',
+                                        minWidth: isMobile ? '230px' : '260px',
                                         background: selectedExpenseCategory === 'Material' ? 'rgba(249, 115, 22, 0.15)' : 'var(--glass-highlight)',
                                         borderRadius: '0.5rem',
                                         border: `1px solid ${selectedExpenseCategory === 'Material' ? '#f97316' : 'rgba(249, 115, 22, 0.2)'}`,
@@ -3741,8 +4288,8 @@ const Dashboard = (props) => {
                                 <div
                                     onClick={() => setSelectedExpenseCategory(prev => prev === 'Labour' ? null : 'Labour')}
                                     style={{
-                                        flex: '1 1 auto',
-                                        minWidth: 'max-content',
+                                        flex: '0 0 auto',
+                                        minWidth: isMobile ? '160px' : '180px',
                                         background: selectedExpenseCategory === 'Labour' ? 'rgba(59, 130, 246, 0.15)' : 'var(--glass-highlight)',
                                         padding: '1rem', borderRadius: '0.5rem',
                                         border: `1px solid ${selectedExpenseCategory === 'Labour' ? '#3b82f6' : 'rgba(59, 130, 246, 0.2)'}`,
@@ -3765,8 +4312,8 @@ const Dashboard = (props) => {
                                 <div
                                     onClick={() => setSelectedExpenseCategory(prev => prev === 'Packaging' ? null : 'Packaging')}
                                     style={{
-                                        flex: '1 1 auto',
-                                        minWidth: 'max-content',
+                                        flex: '0 0 auto',
+                                        minWidth: isMobile ? '160px' : '180px',
                                         background: selectedExpenseCategory === 'Packaging' ? 'rgba(236, 72, 153, 0.15)' : 'var(--glass-highlight)',
                                         padding: '1rem', borderRadius: '0.5rem',
                                         border: `1px solid ${selectedExpenseCategory === 'Packaging' ? '#ec4899' : 'rgba(236, 72, 153, 0.2)'}`,
@@ -3784,8 +4331,8 @@ const Dashboard = (props) => {
                                 <div
                                     onClick={() => setSelectedExpenseCategory(prev => prev === 'Bills' ? null : 'Bills')}
                                     style={{
-                                        flex: '1 1 auto',
-                                        minWidth: 'max-content',
+                                        flex: '0 0 auto',
+                                        minWidth: isMobile ? '160px' : '180px',
                                         background: selectedExpenseCategory === 'Bills' ? 'rgba(14, 165, 233, 0.15)' : 'var(--glass-highlight)',
                                         padding: '1rem', borderRadius: '0.5rem',
                                         border: `1px solid ${selectedExpenseCategory === 'Bills' ? '#0ea5e9' : 'rgba(14, 165, 233, 0.2)'}`,
@@ -3803,8 +4350,8 @@ const Dashboard = (props) => {
                                 <div
                                     onClick={() => setSelectedExpenseCategory(prev => prev === 'Marketing' ? null : 'Marketing')}
                                     style={{
-                                        flex: '1 1 auto',
-                                        minWidth: 'max-content',
+                                        flex: '0 0 auto',
+                                        minWidth: isMobile ? '160px' : '180px',
                                         background: selectedExpenseCategory === 'Marketing' ? 'rgba(234, 179, 8, 0.15)' : 'var(--glass-highlight)',
                                         padding: '1rem', borderRadius: '0.5rem',
                                         border: `1px solid ${selectedExpenseCategory === 'Marketing' ? '#eab308' : 'rgba(234, 179, 8, 0.2)'}`,
@@ -3822,8 +4369,8 @@ const Dashboard = (props) => {
                                 <div
                                     onClick={() => setSelectedExpenseCategory(prev => prev === 'Other' ? null : 'Other')}
                                     style={{
-                                        flex: '1 1 auto',
-                                        minWidth: 'max-content',
+                                        flex: '0 0 auto',
+                                        minWidth: isMobile ? '160px' : '180px',
                                         background: selectedExpenseCategory === 'Other' ? 'rgba(168, 85, 247, 0.15)' : 'var(--glass-highlight)',
                                         padding: '1rem', borderRadius: '0.5rem',
                                         border: `1px solid ${selectedExpenseCategory === 'Other' ? '#a855f7' : 'rgba(168, 85, 247, 0.2)'}`,
@@ -3852,28 +4399,34 @@ const Dashboard = (props) => {
                                     borderBottom: '1px solid var(--glass-border)',
                                     fontWeight: 600,
                                     color: 'var(--text-primary)',
-                                    display: 'flex', justifyContent: 'space-between'
+                                    display: 'flex', 
+                                    flexDirection: isMobile ? 'column' : 'row',
+                                    gap: isMobile ? '0.75rem' : '1rem',
+                                    justifyContent: 'space-between',
+                                    alignItems: isMobile ? 'stretch' : 'center'
                                 }}>
-                                    <span>Expense Summary (Item Wise)</span>
-                                    {selectedExpenseCategory && (
-                                        <button
-                                            onClick={() => setSelectedExpenseCategory(null)}
-                                            style={{
-                                                fontSize: '0.75rem',
-                                                background: 'var(--glass-highlight)',
-                                                border: '1px solid var(--glass-border)',
-                                                padding: '0.25rem 0.5rem',
-                                                borderRadius: '0.25rem',
-                                                color: 'var(--text-primary)',
-                                                cursor: 'pointer',
-                                                display: 'flex', alignItems: 'center', gap: '0.25rem'
-                                            }}
-                                        >
-                                            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#fff' }}></span>
-                                            Filter: {selectedExpenseCategory} ✕
-                                        </button>
-                                    )}
-                                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                        <span>Expense Summary (Item Wise)</span>
+                                        {selectedExpenseCategory && (
+                                            <button
+                                                onClick={() => setSelectedExpenseCategory(null)}
+                                                style={{
+                                                    fontSize: '0.75rem',
+                                                    background: 'var(--glass-highlight)',
+                                                    border: '1px solid var(--glass-border)',
+                                                    padding: '0.25rem 0.5rem',
+                                                    borderRadius: '0.25rem',
+                                                    color: 'var(--text-primary)',
+                                                    cursor: 'pointer',
+                                                    display: 'flex', alignItems: 'center', gap: '0.25rem'
+                                                }}
+                                            >
+                                                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#fff' }}></span>
+                                                Filter: {selectedExpenseCategory} ✕
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', justifyContent: isMobile ? 'space-between' : 'flex-end', flexWrap: 'wrap' }}>
                                         <div style={{ display: 'flex', gap: '0.25rem', background: 'var(--glass-border)', padding: '0.2rem', borderRadius: '0.5rem' }}>
                                             <button
                                                 onClick={() => {
@@ -3883,7 +4436,7 @@ const Dashboard = (props) => {
                                                 style={{
                                                     background: expenseListView === 'datewise' ? '#3b82f6' : 'transparent',
                                                     border: 'none', color: expenseListView === 'datewise' ? '#fff' : 'var(--text-secondary)',
-                                                    padding: '0.25rem 0.5rem', borderRadius: '0.3rem', fontSize: '0.75rem', cursor: 'pointer', transition: 'all 0.2s', fontWeight: 500
+                                                    padding: '0.35rem 0.6rem', borderRadius: '0.3rem', fontSize: '0.75rem', cursor: 'pointer', transition: 'all 0.2s', fontWeight: 500, minHeight: '36px'
                                                 }}
                                             >
                                                 Datewise
@@ -3896,7 +4449,7 @@ const Dashboard = (props) => {
                                                 style={{
                                                     background: expenseListView === 'detailed' ? '#3b82f6' : 'transparent',
                                                     border: 'none', color: expenseListView === 'detailed' ? '#fff' : 'var(--text-secondary)',
-                                                    padding: '0.25rem 0.5rem', borderRadius: '0.3rem', fontSize: '0.75rem', cursor: 'pointer', transition: 'all 0.2s', fontWeight: 500
+                                                    padding: '0.35rem 0.6rem', borderRadius: '0.3rem', fontSize: '0.75rem', cursor: 'pointer', transition: 'all 0.2s', fontWeight: 500, minHeight: '36px'
                                                 }}
                                             >
                                                 Detailed
@@ -3909,7 +4462,7 @@ const Dashboard = (props) => {
                                                 style={{
                                                     background: expenseListView === 'compact' ? '#3b82f6' : 'transparent',
                                                     border: 'none', color: expenseListView === 'compact' ? '#fff' : 'var(--text-secondary)',
-                                                    padding: '0.25rem 0.5rem', borderRadius: '0.3rem', fontSize: '0.75rem', cursor: 'pointer', transition: 'all 0.2s', fontWeight: 500
+                                                    padding: '0.35rem 0.6rem', borderRadius: '0.3rem', fontSize: '0.75rem', cursor: 'pointer', transition: 'all 0.2s', fontWeight: 500, minHeight: '36px'
                                                 }}
                                             >
                                                 Compact
@@ -3927,9 +4480,15 @@ const Dashboard = (props) => {
                                     </div>
                                 </div>
                                 <div style={{
-                                    display: 'grid', gridTemplateColumns: expenseListView === 'datewise' ? '120px minmax(200px, 2fr) 120px' : (expenseListView === 'detailed' ? 'minmax(200px, 1.5fr) minmax(130px, 1fr) 100px minmax(140px, 1fr)' : 'minmax(250px, 2fr) 100px 120px'), padding: '0.75rem',
+                                    display: 'grid', 
+                                    gridTemplateColumns: expenseListView === 'datewise' 
+                                        ? (isMobile ? '75px minmax(0, 1fr) 95px' : '120px minmax(200px, 2fr) 120px') 
+                                        : (expenseListView === 'detailed' 
+                                            ? (isMobile ? 'minmax(0, 1fr) 110px' : 'minmax(200px, 1.5fr) minmax(130px, 1fr) 100px minmax(140px, 1fr)') 
+                                            : (isMobile ? 'minmax(0, 1fr) 45px 90px' : 'minmax(250px, 2fr) 100px 120px')),
+                                    padding: '0.75rem',
                                     borderBottom: '1px solid var(--glass-border)',
-                                    fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-primary)', textTransform: 'uppercase'
+                                    fontSize: isMobile ? '0.75rem' : '0.875rem', fontWeight: 700, color: 'var(--text-primary)', textTransform: 'uppercase'
                                 }}>
                                     {expenseListView === 'datewise' ? (
                                         <>
@@ -3944,20 +4503,31 @@ const Dashboard = (props) => {
                                             </div>
                                         </>
                                     ) : expenseListView === 'detailed' ? (
-                                        <>
-                                            <div onClick={() => setExpenseSort(p => ({ key: 'type', direction: p.key === 'type' && p.direction === 'asc' ? 'desc' : 'asc' }))} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
-                                                Item / Category {expenseSort.key === 'type' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
-                                            </div>
-                                            <div onClick={() => setExpenseSort(p => ({ key: 'count', direction: p.key === 'count' && p.direction === 'desc' ? 'asc' : 'desc' }))} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
-                                                Stats {expenseSort.key === 'count' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
-                                            </div>
-                                            <div style={{ cursor: 'pointer' }} onClick={() => setExpenseSort(p => ({ key: 'total', direction: p.key === 'total' && p.direction === 'desc' ? 'asc' : 'desc' }))}>
-                                                Impact
-                                            </div>
-                                            <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setExpenseSort(p => ({ key: 'total', direction: p.key === 'total' && p.direction === 'desc' ? 'asc' : 'desc' }))}>
-                                                Total {expenseSort.key === 'total' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
-                                            </div>
-                                        </>
+                                        isMobile ? (
+                                            <>
+                                                <div onClick={() => setExpenseSort(p => ({ key: 'type', direction: p.key === 'type' && p.direction === 'asc' ? 'desc' : 'asc' }))} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+                                                    Item / Details {expenseSort.key === 'type' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
+                                                </div>
+                                                <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setExpenseSort(p => ({ key: 'total', direction: p.key === 'total' && p.direction === 'desc' ? 'asc' : 'desc' }))}>
+                                                    Total {expenseSort.key === 'total' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
+                                                </div>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <div onClick={() => setExpenseSort(p => ({ key: 'type', direction: p.key === 'type' && p.direction === 'asc' ? 'desc' : 'asc' }))} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+                                                    Item / Category {expenseSort.key === 'type' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
+                                                </div>
+                                                <div onClick={() => setExpenseSort(p => ({ key: 'count', direction: p.key === 'count' && p.direction === 'desc' ? 'asc' : 'desc' }))} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+                                                    Stats {expenseSort.key === 'count' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
+                                                </div>
+                                                <div style={{ cursor: 'pointer' }} onClick={() => setExpenseSort(p => ({ key: 'total', direction: p.key === 'total' && p.direction === 'desc' ? 'asc' : 'desc' }))}>
+                                                    Impact
+                                                </div>
+                                                <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setExpenseSort(p => ({ key: 'total', direction: p.key === 'total' && p.direction === 'desc' ? 'asc' : 'desc' }))}>
+                                                    Total {expenseSort.key === 'total' && (expenseSort.direction === 'asc' ? '↑' : '↓')}
+                                                </div>
+                                            </>
+                                        )
                                     ) : (
                                         <>
                                             <div onClick={() => setExpenseSort(p => ({ key: 'type', direction: p.key === 'type' && p.direction === 'asc' ? 'desc' : 'asc' }))} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
@@ -4126,19 +4696,20 @@ const Dashboard = (props) => {
                                                 return (
                                                     <div key={i} style={{
                                                         display: 'grid', 
-                                                        gridTemplateColumns: isMobile ? '80px 1fr 100px' : '120px minmax(200px, 2fr) 120px', 
+                                                        gridTemplateColumns: isMobile ? '75px minmax(0, 1fr) 95px' : '120px minmax(200px, 2fr) 120px', 
                                                         padding: '0.75rem',
                                                         borderBottom: '1px solid var(--glass-border)', fontSize: isMobile ? '0.75rem' : '0.875rem', alignItems: 'center',
-                                                        background: i % 2 === 0 ? 'transparent' : 'var(--glass-highlight)'
+                                                        background: i % 2 === 0 ? 'transparent' : 'var(--glass-highlight)',
+                                                        gap: isMobile ? '0.35rem' : '0.5rem'
                                                     }}>
-                                                        <div style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
+                                                        <div style={{ color: 'var(--text-secondary)', fontWeight: 500, fontSize: isMobile ? '0.7rem' : '0.875rem' }}>
                                                             {formatDateStr(t.parsedDate)}
                                                         </div>
-                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', minWidth: 0 }}>
                                                             <div style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={key}>
                                                                 {type}
                                                             </div>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                                                                 <span style={{
                                                                     fontSize: '0.65rem', padding: '0.1rem 0.3rem', borderRadius: '0.25rem',
                                                                     background: catInfo.badgeBg, color: catInfo.badgeColor, fontWeight: 600
@@ -4146,11 +4717,11 @@ const Dashboard = (props) => {
                                                                     {catInfo.category.toUpperCase()}
                                                                 </span>
                                                                 {receiver !== '-' && (
-                                                                    <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Paid to: {receiver}</span>
+                                                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: isMobile ? '110px' : '200px' }} title={receiver}>Paid: {receiver}</span>
                                                                 )}
                                                             </div>
                                                         </div>
-                                                        <div style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 600 }}>
+                                                        <div style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 600, fontSize: isMobile ? '0.8rem' : '0.875rem' }}>
                                                             {formatCurrency(amount)}
                                                         </div>
                                                     </div>
@@ -4170,25 +4741,26 @@ const Dashboard = (props) => {
                                                 return (
                                                     <div key={i} style={{
                                                         display: 'grid', 
-                                                        gridTemplateColumns: isMobile ? '1fr 60px 90px' : 'minmax(250px, 2fr) 100px 120px', 
+                                                        gridTemplateColumns: isMobile ? 'minmax(0, 1fr) 45px 90px' : 'minmax(250px, 2fr) 100px 120px', 
                                                         padding: '0.75rem',
                                                         borderBottom: '1px solid var(--glass-border)', fontSize: isMobile ? '0.75rem' : '0.875rem', alignItems: 'center',
-                                                        background: i % 2 === 0 ? 'transparent' : 'var(--glass-highlight)'
+                                                        background: i % 2 === 0 ? 'transparent' : 'var(--glass-highlight)',
+                                                        gap: isMobile ? '0.35rem' : '0.5rem'
                                                     }}>
-                                                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                                        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                                                             <div style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={item.name}>
                                                                 {item.name}
                                                             </div>
                                                             {item.receiver !== '-' && (
-                                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                                                                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                                                     Paid to: {item.receiver}
                                                                 </div>
                                                             )}
                                                         </div>
-                                                        <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+                                                        <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.75rem' }}>
                                                             {item.count}
                                                         </div>
-                                                        <div style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 500 }}>
+                                                        <div style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 500, fontSize: isMobile ? '0.8rem' : '0.875rem' }}>
                                                             {formatCurrency(item.total)}
                                                         </div>
                                                     </div>
@@ -4198,59 +4770,75 @@ const Dashboard = (props) => {
                                             return (
                                                 <div key={i} style={{
                                                     display: 'grid', 
-                                                    gridTemplateColumns: isMobile ? '1fr 90px' : 'minmax(200px, 1.5fr) minmax(130px, 1fr) 100px minmax(140px, 1fr)', 
-                                                    padding: '1rem',
-                                                    borderBottom: '1px solid var(--glass-border)', fontSize: '0.875rem', alignItems: 'center',
+                                                    gridTemplateColumns: isMobile ? 'minmax(0, 1fr) 110px' : 'minmax(200px, 1.5fr) minmax(130px, 1fr) 100px minmax(140px, 1fr)', 
+                                                    padding: isMobile ? '0.75rem' : '1rem',
+                                                    borderBottom: '1px solid var(--glass-border)', fontSize: isMobile ? '0.8rem' : '0.875rem', alignItems: 'center',
                                                     background: i % 2 === 0 ? 'transparent' : 'var(--glass-highlight)',
                                                     gap: isMobile ? '0.5rem' : '0'
                                                 }}>
-                                                    {/* Item & Category */}
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                                                    {/* Item, Category & Mobile Stats */}
+                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', minWidth: 0 }}>
                                                         <div style={{ color: 'var(--text-primary)', fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={item.name}>
                                                             {item.type}
                                                         </div>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                                                             <span style={{
-                                                                fontSize: '0.7rem', padding: '0.1rem 0.4rem', borderRadius: '0.25rem',
+                                                                fontSize: '0.65rem', padding: '0.1rem 0.35rem', borderRadius: '0.25rem',
                                                                 background: item.badgeBg, color: item.badgeColor, fontWeight: 600
                                                             }}>
                                                                 {item.category.toUpperCase()}
                                                             </span>
-                                                            <span style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '120px' }} title={item.receiver}>
-                                                                {item.receiver !== '-' ? item.receiver : ''}
+                                                            {item.receiver !== '-' && (
+                                                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.7rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: isMobile ? '100px' : '120px' }} title={item.receiver}>
+                                                                    {item.receiver}
+                                                                </span>
+                                                            )}
+                                                            {isMobile && (
+                                                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.7rem' }}>
+                                                                    • {item.count} txns
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Stats (Count & Avg) - Desktop only */}
+                                                    {!isMobile && (
+                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.1rem' }}>
+                                                            <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+                                                                {item.count} txns
+                                                            </span>
+                                                            <span style={{ color: 'var(--text-secondary)', fontSize: '0.75rem' }}>
+                                                                Avg: {formatCurrency(avgCost)}
                                                             </span>
                                                         </div>
-                                                    </div>
+                                                    )}
 
-                                                    {/* Stats (Count & Avg) */}
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.1rem' }}>
-                                                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
-                                                            {item.count} txns
-                                                        </span>
-                                                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.75rem' }}>
-                                                            Avg: {formatCurrency(avgCost)}
-                                                        </span>
-                                                    </div>
-
-                                                    {/* Contribution Bar */}
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', paddingRight: '1rem' }}>
-                                                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                                                            <span>Impact</span>
-                                                            <span>{contribution.toFixed(1)}%</span>
+                                                    {/* Contribution Bar - Desktop only */}
+                                                    {!isMobile && (
+                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', paddingRight: '1rem' }}>
+                                                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                                                                <span>Impact</span>
+                                                                <span>{contribution.toFixed(1)}%</span>
+                                                            </div>
+                                                            <div style={{ width: '100%', height: '4px', background: 'var(--glass-border)', borderRadius: '2px', overflow: 'hidden' }}>
+                                                                <div style={{ width: `${contribution}%`, height: '100%', background: item.badgeColor, borderRadius: '2px' }} />
+                                                            </div>
                                                         </div>
-                                                        <div style={{ width: '100%', height: '4px', background: 'var(--glass-border)', borderRadius: '2px', overflow: 'hidden' }}>
-                                                            <div style={{ width: `${contribution}%`, height: '100%', background: item.badgeColor, borderRadius: '2px' }} />
-                                                        </div>
-                                                    </div>
+                                                    )}
 
-                                                    {/* Total & Recency */}
-                                                    <div style={{ textAlign: 'right' }}>
-                                                        <div style={{ color: 'var(--danger)', fontWeight: 600, fontSize: '1rem' }}>
+                                                    {/* Total & Recency (with Mobile Impact) */}
+                                                    <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.15rem' }}>
+                                                        <div style={{ color: 'var(--danger)', fontWeight: 600, fontSize: isMobile ? '0.85rem' : '1rem' }}>
                                                             {formatCurrency(item.total)}
                                                         </div>
+                                                        {isMobile && (
+                                                            <div style={{ fontSize: '0.65rem', color: 'var(--text-secondary)' }}>
+                                                                {contribution.toFixed(1)}% impact
+                                                            </div>
+                                                        )}
                                                         {item.latestDate && (
-                                                            <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.1rem' }}>
-                                                                Last: {formatLastUpdated(item.latestDate)}
+                                                            <div style={{ fontSize: '0.65rem', color: 'var(--text-secondary)' }}>
+                                                                {formatLastUpdated(item.latestDate)}
                                                             </div>
                                                         )}
                                                     </div>
@@ -4269,7 +4857,7 @@ const Dashboard = (props) => {
 
 
 
-            {activeTab === 'stock' && <StockDashboard productionData={props.productionData} salesData={filteredItems} procurementData={props.summaryData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} />}
+            {activeTab === 'stock' && <StockDashboard productionData={props.productionData} salesData={filteredTransactions} procurementData={props.summaryData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} />}
             {activeTab === 'production' && <ProductionDashboard data={props.productionData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} />}
             {
                 activeTab === 'procurement' && (

@@ -58,7 +58,7 @@ const SalesSummaryTable = ({ transactions, groupBy = 'date' }) => {
 
     return (
         <div className="glass-panel" style={{ padding: '1.5rem', overflow: 'hidden' }}>
-            <div style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                 <h3 style={{ fontSize: '1rem', fontWeight: 600 }}>
                     {groupBy === 'item' ? 'Sales by Item' : 'Daily Sales Performance'}
                 </h3>
@@ -74,7 +74,7 @@ const SalesSummaryTable = ({ transactions, groupBy = 'date' }) => {
                 </div>
             </div>
 
-            <div style={{ maxHeight: '500px', overflowY: 'auto' }}>
+            <div style={{ maxHeight: '500px', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
                     <thead style={{ position: 'sticky', top: 0, background: 'var(--bg-primary)', zIndex: 10 }}>
                         <tr>

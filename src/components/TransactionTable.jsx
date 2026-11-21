@@ -3,7 +3,7 @@ import React from 'react';
 const TransactionTable = ({ transactions, type }) => {
     return (
         <div className="glass-panel" style={{ padding: '1.5rem', overflow: 'hidden' }}>
-            <div style={{ maxHeight: '500px', overflowY: 'auto' }}>
+            <div style={{ maxHeight: '500px', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
                     <thead style={{ position: 'sticky', top: 0, background: 'var(--bg-primary)', zIndex: 10 }}>
                         <tr>

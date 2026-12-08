@@ -2,7 +2,9 @@ import React, { useMemo } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import OperationalAnalysisModal from './OperationalAnalysisModal';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, ComposedChart, Line, Cell, LineChart, PieChart, Pie } from 'recharts';
-import { Calendar, TrendingUp, DollarSign, Activity, Wheat, Target, AlertTriangle, CheckCircle, Info, ArrowUpRight, ArrowDownRight, Settings, Eye, EyeOff, ChevronDown, ChevronUp, Factory, Users, Plus, Trash2, Wallet, Shield, ShoppingCart, Truck, IndianRupee, Search, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Calendar, TrendingUp, DollarSign, Activity, Wheat, Target, AlertTriangle, CheckCircle, Info, ArrowUpRight, ArrowDownRight, Settings, Eye, EyeOff, ChevronDown, ChevronUp, Factory, Users, Plus, Trash2, Wallet, Shield, ShoppingCart, Truck, IndianRupee, Search, ChevronLeft, ChevronRight, Lock, Unlock, ArrowRight, RotateCcw, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { fetchMonthlyClosingState, findNextOpenMonthYear, isCarryForwardEligibleMonth } from '../utils/monthlyClosingUtils';
 import { useAuth } from '../context/AuthContext';
 
 const formatCurrency = (val) => {
@@ -116,8 +118,8 @@ const renderSalesBadge = (itemRevenue, itemsList) => {
 
 const BLACKLIST_ITEMS = ['TOTAL', 'GRAND TOTAL', 'WAGES', 'SALARY', 'EXPENSE', 'RENT', 'BILL', 'TAX', 'GST', 'PROFIT', 'SUMMARY'];
 
-const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions = [], productionData = {}, purchaseData = [], summaryData = [], invoiceDiscounts = [], forceTab = null }) => {
-    const { hasPermission } = useAuth();
+const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions = [], productionData = {}, purchaseData = [], summaryData = [], invoiceDiscounts = [], forceTab = null, closedMonths: propClosedMonths = null, closingsByMonth: propClosingsByMonth = null }) => {
+    const { hasPermission, isAdmin: authIsAdmin } = useAuth();
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
     // Dashboard View Settings
@@ -185,6 +187,16 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
     const [retailCustomersList, setRetailCustomersList] = React.useState(['cash', 'nfs delivery', 'market shop']);
     const [cogsEnabled, setCogsEnabled] = React.useState(false);
     const [lockedMonths, setLockedMonths] = React.useState([]);
+    const [closingsByMonth, setClosingsByMonth] = React.useState({});
+    const [overrideModal, setOverrideModal] = React.useState(null);
+    const [overrideAction, setOverrideAction] = React.useState('revert');
+    const [overrideAmount, setOverrideAmount] = React.useState('');
+    const [overrideReason, setOverrideReason] = React.useState('');
+    const [overrideBusy, setOverrideBusy] = React.useState(false);
+    const [overrideError, setOverrideError] = React.useState('');
+    const [carryBusyKey, setCarryBusyKey] = React.useState(null);
+    const [payoutStatusBusyKey, setPayoutStatusBusyKey] = React.useState(null);
+    const [profitBanner, setProfitBanner] = React.useState(null);
     const [customerFilterQuery, setCustomerFilterQuery] = React.useState('');
     const [showClassificationModal, setShowClassificationModal] = React.useState(false);
     const [showOperationalAnalysisModal, setShowOperationalAnalysisModal] = React.useState(false);
@@ -499,16 +511,17 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
         } catch (e) { console.error('Error toggling lock:', e); }
     };
 
-        const fetchProfitHubData = async () => {
+    const fetchProfitHubData = async () => {
         setIsProfitLoading(true);
         setIsTableMissing(false);
         try {
-            const [stkRes, payRes, setRes, monthlyRes, invsRes] = await Promise.all([
+            const [stkRes, payRes, setRes, monthlyRes, invsRes, closingState] = await Promise.all([
                 supabase.from('profit_stakeholders').select('*').order('created_at', { ascending: true }),
                 supabase.from('profit_payouts').select('*').like('month_year', `%${selectedYear}%`),
                 supabase.from('system_settings').select('value').eq('key', 'profit_reserve_percentage').maybeSingle(),
                 supabase.from('profit_monthly_settings').select('*').like('month_year', `%${selectedYear}%`),
-                supabase.from('partner_investments').select('amount, investment_date, stakeholder_id')
+                supabase.from('partner_investments').select('amount, investment_date, stakeholder_id'),
+                fetchMonthlyClosingState()
             ]);
 
             if (stkRes.error || payRes.error) {
@@ -522,6 +535,10 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
             if (!payRes.error) setProfitPayouts(payRes.data || []);
             if (!setRes.error && setRes.data) setProfitReservePct(parseFloat(setRes.data.value) || 0);
             if (!monthlyRes?.error) setProfitMonthlySettings(monthlyRes?.data || []);
+            if (closingState) {
+                setLockedMonths(closingState.closedMonths || []);
+                setClosingsByMonth(closingState.closingsByMonth || {});
+            }
             
             if (!invsRes.error && invsRes.data) {
                 const yearEnd = `${selectedYear}-12-31`;
@@ -541,6 +558,193 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
             console.error("Error fetching profit hub data:", e);
         } finally {
             setIsProfitLoading(false);
+        }
+    };
+
+    const effectiveClosedSet = useMemo(() => {
+        const set = new Set(lockedMonths || []);
+        if (Array.isArray(propClosedMonths)) {
+            propClosedMonths.forEach(m => set.add(m));
+        }
+        return set;
+    }, [lockedMonths, propClosedMonths]);
+
+    const effectiveClosingsMap = useMemo(() => {
+        return { ...(propClosingsByMonth || {}), ...(closingsByMonth || {}) };
+    }, [propClosingsByMonth, closingsByMonth]);
+
+    const handleMarkPayoutPaid = async (stakeholder, monthYear, mProfit, existingPayout, effectivePendingAmount) => {
+        const key = `${stakeholder.id}-${monthYear}`;
+        setPayoutStatusBusyKey(key);
+        setProfitBanner(null);
+        try {
+            const pct = parseFloat(stakeholder.default_percent) || 0;
+            const frozenAmount = Number(effectivePendingAmount.toFixed(2));
+            const nowIso = new Date().toISOString();
+
+            const fullPayload = {
+                status: 'paid',
+                amount: frozenAmount,
+                is_frozen: true,
+                stakeholder_percent: pct,
+                net_profit_at_payout: Number((mProfit || 0).toFixed(2)),
+                paid_at: nowIso
+            };
+
+            let res;
+            if (existingPayout) {
+                res = await supabase.from('profit_payouts').update(fullPayload).eq('id', existingPayout.id);
+            } else {
+                res = await supabase.from('profit_payouts').insert({
+                    stakeholder_id: stakeholder.id,
+                    month_year: monthYear,
+                    ...fullPayload
+                });
+            }
+
+            // Graceful fallback if the Monthly Closing migration hasn't added the new columns yet
+            if (res.error && (res.error.message?.includes('column') || res.error.code === '42703' || res.error.code === 'PGRST204')) {
+                const legacyPayload = { status: 'paid', amount: frozenAmount, paid_at: nowIso };
+                if (existingPayout) {
+                    res = await supabase.from('profit_payouts').update(legacyPayload).eq('id', existingPayout.id);
+                } else {
+                    res = await supabase.from('profit_payouts').insert({
+                        stakeholder_id: stakeholder.id,
+                        month_year: monthYear,
+                        ...legacyPayload
+                    });
+                }
+            }
+
+            if (res.error) throw res.error;
+
+            await logProfitHubAction('Status Change (Paid & Frozen)', {
+                month: monthYear,
+                stakeholder: stakeholder.name,
+                frozen_amount: frozenAmount,
+                net_profit_at_payout: Number((mProfit || 0).toFixed(2))
+            });
+            setProfitBanner({
+                type: 'success',
+                text: `Marked ${stakeholder.name} (${monthYear}) as Paid & Frozen at ${formatCurrency(frozenAmount)}.`
+            });
+            await fetchProfitHubData();
+        } catch (err) {
+            setProfitBanner({ type: 'error', text: `Failed to mark paid: ${err.message}` });
+        } finally {
+            setPayoutStatusBusyKey(null);
+        }
+    };
+
+    const handleAdminOverrideSubmit = async () => {
+        if (!overrideModal?.payout?.id) return;
+        const trimmedReason = overrideReason.trim();
+        if (trimmedReason.length < 3) {
+            setOverrideError('Please enter a brief audit reason (at least 3 characters).');
+            return;
+        }
+        const newStatus = overrideAction === 'revert' ? 'pending' : 'paid';
+        const parsedAmount = overrideAction === 'revert'
+            ? Number((overrideModal.liveBaseShare + overrideModal.carryAdj).toFixed(2))
+            : Number(parseFloat(overrideAmount));
+
+        if (overrideAction === 'edit_amount' && (isNaN(parsedAmount) || !isFinite(parsedAmount))) {
+            setOverrideError('Please enter a valid numeric amount.');
+            return;
+        }
+
+        setOverrideBusy(true);
+        setOverrideError('');
+        try {
+            const { error } = await supabase.rpc('admin_override_profit_payout', {
+                p_payout_id: overrideModal.payout.id,
+                p_new_status: newStatus,
+                p_new_amount: parsedAmount,
+                p_reason: trimmedReason
+            });
+
+            if (error) {
+                if (error.message?.includes('Could not find the function') || error.code === 'PGRST202') {
+                    throw new Error('Monthly Closing SQL migration (20261208173000_monthly_closing_system.sql) has not been applied in Supabase yet. Please apply it to enable audited Admin payout overrides.');
+                }
+                throw error;
+            }
+
+            await logProfitHubAction('Admin Payout Override', {
+                month: overrideModal.monthYear,
+                stakeholder: overrideModal.stakeholder.name,
+                action: overrideAction,
+                previous_amount: overrideModal.currentAmount,
+                new_status: newStatus,
+                new_amount: parsedAmount,
+                reason: trimmedReason
+            });
+
+            setProfitBanner({
+                type: 'success',
+                text: overrideAction === 'revert'
+                    ? `Reverted ${overrideModal.stakeholder.name} (${overrideModal.monthYear}) back to Pending. Logged to audit trail.`
+                    : `Updated frozen payout for ${overrideModal.stakeholder.name} (${overrideModal.monthYear}) to ${formatCurrency(parsedAmount)}. Logged to audit trail.`
+            });
+            setOverrideModal(null);
+            setOverrideReason('');
+            await fetchProfitHubData();
+        } catch (err) {
+            setOverrideError(err.message || 'Override failed');
+        } finally {
+            setOverrideBusy(false);
+        }
+    };
+
+    const handleCarryForwardVariance = async (payout, stakeholder, sourceMonthYear, remainingVariance) => {
+        if (!payout?.id) return;
+        if (!isCarryForwardEligibleMonth(sourceMonthYear)) {
+            setProfitBanner({ type: 'error', text: 'Profit variance carry-forward applies from Jan 2027 onwards. Prior paid periods remain settled as-is.' });
+            return;
+        }
+        const targetMonth = findNextOpenMonthYear(sourceMonthYear, effectiveClosedSet);
+        if (!targetMonth) {
+            setProfitBanner({ type: 'error', text: 'Could not find an open future month to carry forward variance into.' });
+            return;
+        }
+        const sign = remainingVariance >= 0 ? '+' : '';
+        const confirmed = window.confirm(
+            `Carry forward post-payout variance of ${sign}${formatCurrency(remainingVariance)} for ${stakeholder.name} from ${sourceMonthYear} into ${targetMonth}?\n\nThis keeps ${sourceMonthYear}'s paid amount strictly frozen and adjusts ${targetMonth}'s pending payout. Logged to audit trail.`
+        );
+        if (!confirmed) return;
+
+        const key = `${stakeholder.id}-${sourceMonthYear}`;
+        setCarryBusyKey(key);
+        setProfitBanner(null);
+        try {
+            const roundedVar = Number(remainingVariance.toFixed(2));
+            const { error } = await supabase.rpc('carry_forward_payout_variance', {
+                p_source_payout_id: payout.id,
+                p_target_month_year: targetMonth,
+                p_variance_amount: roundedVar,
+                p_reason: `Post-payout profit variance from ${sourceMonthYear} (${sign}${formatCurrency(roundedVar)})`
+            });
+            if (error) {
+                if (error.message?.includes('Could not find the function') || error.code === 'PGRST202') {
+                    throw new Error('Monthly Closing SQL migration (20261208173000_monthly_closing_system.sql) has not been applied in Supabase yet. Please apply it to enable Carry Forward.');
+                }
+                throw error;
+            }
+            await logProfitHubAction('Carry Forward Variance', {
+                source_month: sourceMonthYear,
+                target_month: targetMonth,
+                stakeholder: stakeholder.name,
+                variance_amount: roundedVar
+            });
+            setProfitBanner({
+                type: 'success',
+                text: `Carried forward ${sign}${formatCurrency(roundedVar)} for ${stakeholder.name} from ${sourceMonthYear} → ${targetMonth}.`
+            });
+            await fetchProfitHubData();
+        } catch (err) {
+            setProfitBanner({ type: 'error', text: err.message || 'Carry forward failed.' });
+        } finally {
+            setCarryBusyKey(null);
         }
     };
 
@@ -1576,7 +1780,7 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
     }, [purchaseData, summaryData, selectedYear]);
 
     const currentRole = localStorage.getItem('user_role') || 'staff';
-    const isAdmin = currentRole === 'admin';
+    const isAdmin = authIsAdmin || currentRole === 'admin';
 
     return (
         <div className="animate-fade-in" style={{ color: 'var(--text-primary)' }}>
@@ -2693,162 +2897,385 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                     )}
                     {activeAnalysisSubTab === 'profitHub' && (
                         <div className="profit-hub-container animate-fade-in" style={{ padding: '0' }} key="profit-hub-view">
-                            <div style={{ 
-                                display: 'flex', 
+                            <div style={{
+                                display: 'flex',
                                 flexDirection: isMobile ? 'column' : 'row',
-                                justifyContent: 'space-between', 
-                                alignItems: isMobile ? 'flex-start' : 'center', 
-                                marginBottom: '2rem',
-                                gap: isMobile ? '1rem' : '0'
+                                justifyContent: 'space-between',
+                                alignItems: isMobile ? 'flex-start' : 'center',
+                                marginBottom: '1.25rem',
+                                gap: '0.75rem'
                             }}>
-                                <div></div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                    <span style={{
+                                        display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                                        padding: '0.35rem 0.75rem', borderRadius: '999px',
+                                        background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)',
+                                        color: '#10b981', fontSize: '0.75rem', fontWeight: 700
+                                    }}>
+                                        <Lock size={13} /> Paid Payouts Freeze Immediately
+                                    </span>
+                                    <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                        Post-payout sales/expense changes never alter paid amounts — variance & carry-forward apply from Jan 2027 onwards (2026 and prior paid periods remain as settled).
+                                    </span>
+                                </div>
                                 {isAdmin && (
                                     <button
                                         onClick={async () => {
-                                            if (window.confirm("System Reset?")) {
-                                                const { error } = await supabase.from('profit_payouts').delete().like('month_year', `%${selectedYear}%`);
+                                            if (window.confirm(`Reset only UNPAID (pending) profit payouts for ${selectedYear}?\n\nPaid & frozen payouts are strictly protected and will NOT be deleted.`)) {
+                                                const { error } = await supabase
+                                                    .from('profit_payouts')
+                                                    .delete()
+                                                    .like('month_year', `%${selectedYear}%`)
+                                                    .eq('status', 'pending');
                                                 if (!error) {
-                                                    await logProfitHubAction('System Reset', { year: selectedYear });
+                                                    await logProfitHubAction('Reset Pending Payouts', { year: selectedYear });
+                                                    setProfitBanner({ type: 'success', text: `Pending payouts for ${selectedYear} were reset. Paid/frozen payouts remain protected.` });
                                                     await fetchProfitHubData();
+                                                } else {
+                                                    setProfitBanner({ type: 'error', text: `Reset failed: ${error.message}` });
                                                 }
                                             }
                                         }}
-                                        style={{ 
+                                        style={{
                                             width: isMobile ? '100%' : 'auto',
-                                            padding: isMobile ? '0.6rem 1rem' : '0.75rem 1.5rem', 
-                                            borderRadius: '0.75rem', 
-                                            background: 'rgba(239, 68, 68, 0.1)', 
-                                            color: '#ef4444', 
-                                            border: '1px solid rgba(239, 68, 68, 0.2)', 
-                                            cursor: 'pointer', 
+                                            padding: isMobile ? '0.55rem 0.95rem' : '0.6rem 1.15rem',
+                                            borderRadius: '0.65rem',
+                                            background: 'rgba(239, 68, 68, 0.1)',
+                                            color: '#ef4444',
+                                            border: '1px solid rgba(239, 68, 68, 0.25)',
+                                            cursor: 'pointer',
                                             fontWeight: 700,
-                                            fontSize: isMobile ? '0.85rem' : '1rem'
+                                            fontSize: '0.8rem',
+                                            whiteSpace: 'nowrap'
                                         }}
-                                    >Reset Year Protocol</button>
+                                    >Reset Pending Payouts</button>
                                 )}
                             </div>
+
+                            {profitBanner && (
+                                <div style={{
+                                    marginBottom: '1.25rem',
+                                    padding: '0.8rem 1rem',
+                                    borderRadius: '0.65rem',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    background: profitBanner.type === 'error' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)',
+                                    border: `1px solid ${profitBanner.type === 'error' ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`,
+                                    color: profitBanner.type === 'error' ? '#f87171' : '#34d399',
+                                    fontSize: '0.85rem',
+                                    fontWeight: 600
+                                }}>
+                                    <span>{profitBanner.text}</span>
+                                    <button
+                                        onClick={() => setProfitBanner(null)}
+                                        style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', display: 'flex' }}
+                                    >
+                                        <X size={16} />
+                                    </button>
+                                </div>
+                            )}
 
                             {(() => {
                                 let totalProfit = 0;
                                 let totalReserve = 0;
                                 let totalPaid = 0;
                                 let totalPending = 0;
+                                let totalUnresolvedVariance = 0;
 
-                                // Track per-stakeholder stats for the ledger
                                 const stakeholderStats = profitStakeholders.map(s => ({
                                     ...s,
                                     paid: 0,
                                     pending: 0,
+                                    variance: 0,
                                     total: 0
                                 }));
 
                                 yearlyData.filter(m => m.isActive).forEach(month => {
                                     const mProfit = month.netProfit || 0;
+                                    const monthYear = `${month.name} ${selectedYear}`;
                                     totalProfit += mProfit;
 
-                                    const mOverride = profitMonthlySettings.find(s => s.month_year === `${month.name} ${selectedYear}`);
+                                    const mOverride = profitMonthlySettings.find(s => s.month_year === monthYear);
                                     const activeReservePct = mOverride ? parseFloat(mOverride.reserve_percentage) : profitReservePct;
                                     totalReserve += (mProfit * activeReservePct) / 100;
 
                                     profitStakeholders.forEach((s, idx) => {
-                                        const p = profitPayouts.find(pa => pa.stakeholder_id === s.id && pa.month_year === `${month.name} ${selectedYear}`);
+                                        const p = profitPayouts.find(pa => pa.stakeholder_id === s.id && pa.month_year === monthYear);
                                         const status = p?.status || 'pending';
-                                        const share = (mProfit * (parseFloat(s.default_percent) || 0)) / 100;
+                                        const isPaid = status === 'paid';
+                                        const liveBaseShare = (mProfit * (parseFloat(s.default_percent) || 0)) / 100;
+                                        const carryAdj = Number(p?.carry_forward_adjustment || 0);
+                                        const effectivePendingAmount = liveBaseShare + carryAdj;
 
-                                        stakeholderStats[idx].total += share;
-                                        if (status === 'paid') {
-                                            stakeholderStats[idx].paid += share;
-                                            totalPaid += share;
+                                        if (isPaid) {
+                                            const frozenPaidAmount = (p && p.amount !== null && p.amount !== undefined && !isNaN(Number(p.amount)))
+                                                ? Number(p.amount)
+                                                : liveBaseShare;
+                                            const carryEligible = isCarryForwardEligibleMonth(monthYear);
+                                            const rawVariance = carryEligible ? ((liveBaseShare + carryAdj) - frozenPaidAmount) : 0;
+                                            const alreadyCarried = Number(p?.variance_carried_amount || 0);
+                                            const remainingVariance = carryEligible ? (rawVariance - alreadyCarried) : 0;
+
+                                            stakeholderStats[idx].paid += frozenPaidAmount;
+                                            stakeholderStats[idx].total += frozenPaidAmount;
+                                            totalPaid += frozenPaidAmount;
+
+                                            if (Math.abs(remainingVariance) >= 1) {
+                                                stakeholderStats[idx].variance += remainingVariance;
+                                                totalUnresolvedVariance += remainingVariance;
+                                            }
                                         } else {
-                                            stakeholderStats[idx].pending += share;
-                                            totalPending += share;
+                                            stakeholderStats[idx].pending += effectivePendingAmount;
+                                            stakeholderStats[idx].total += effectivePendingAmount;
+                                            totalPending += effectivePendingAmount;
                                         }
                                     });
                                 });
 
                                 return (
                                     <>
-                                        <div style={{ 
-                                            display: 'grid', 
-                                            gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(auto-fit, minmax(200px, 1fr))', 
-                                            gap: isMobile ? '0.75rem' : '1rem', 
-                                            marginBottom: '2rem' 
+                                        <div style={{
+                                            display: 'grid',
+                                            gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(auto-fit, minmax(190px, 1fr))',
+                                            gap: isMobile ? '0.75rem' : '1rem',
+                                            marginBottom: '1.75rem'
                                         }}>
                                             <div className="glass-panel" style={{ padding: isMobile ? '0.75rem' : '1.25rem', borderLeft: `4px solid ${totalProfit < 0 ? '#ef4444' : '#10b981'}` }}>
                                                 <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Total Profit Pool</span>
-                                                <h3 style={{ margin: '0.25rem 0 0 0', color: totalProfit < 0 ? '#ef4444' : '#10b981', fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{formatCurrency(totalProfit)}</h3>
+                                                <h3 style={{ margin: '0.25rem 0 0 0', color: totalProfit < 0 ? '#ef4444' : '#10b981', fontSize: isMobile ? '1.1rem' : '1.45rem' }}>{formatCurrency(totalProfit)}</h3>
                                             </div>
                                             <div className="glass-panel" style={{ padding: isMobile ? '0.75rem' : '1.25rem', borderLeft: `4px solid ${totalPaid < 0 ? '#ef4444' : '#3b82f6'}` }}>
-                                                <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Distributed</span>
-                                                <h3 style={{ margin: '0.25rem 0 0 0', color: totalPaid < 0 ? '#ef4444' : '#3b82f6', fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{formatCurrency(totalPaid)}</h3>
+                                                <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Distributed (Frozen)</span>
+                                                <h3 style={{ margin: '0.25rem 0 0 0', color: totalPaid < 0 ? '#ef4444' : '#3b82f6', fontSize: isMobile ? '1.1rem' : '1.45rem' }}>{formatCurrency(totalPaid)}</h3>
                                             </div>
                                             <div className="glass-panel" style={{ padding: isMobile ? '0.75rem' : '1.25rem', borderLeft: '4px solid #ef4444' }}>
                                                 <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Pending Payouts</span>
-                                                <h3 style={{ margin: '0.25rem 0 0 0', color: '#ef4444', fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{formatCurrency(totalPending)}</h3>
+                                                <h3 style={{ margin: '0.25rem 0 0 0', color: '#ef4444', fontSize: isMobile ? '1.1rem' : '1.45rem' }}>{formatCurrency(totalPending)}</h3>
                                             </div>
                                             <div className="glass-panel" style={{ padding: isMobile ? '0.75rem' : '1.25rem', borderLeft: `4px solid ${totalReserve < 0 ? '#ef4444' : '#f59e0b'}` }}>
                                                 <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Total Reserved</span>
-                                                <h3 style={{ margin: '0.25rem 0 0 0', color: totalReserve < 0 ? '#ef4444' : '#f59e0b', fontSize: isMobile ? '1.1rem' : '1.5rem' }}>{formatCurrency(totalReserve)}</h3>
+                                                <h3 style={{ margin: '0.25rem 0 0 0', color: totalReserve < 0 ? '#ef4444' : '#f59e0b', fontSize: isMobile ? '1.1rem' : '1.45rem' }}>{formatCurrency(totalReserve)}</h3>
                                             </div>
+                                            {Math.abs(totalUnresolvedVariance) >= 1 && (
+                                                <div className="glass-panel" style={{ padding: isMobile ? '0.75rem' : '1.25rem', borderLeft: '4px solid #a855f7' }}>
+                                                    <span style={{ fontSize: '0.65rem', color: '#c084fc', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>Open Variance</span>
+                                                    <h3 style={{ margin: '0.25rem 0 0 0', color: '#c084fc', fontSize: isMobile ? '1.1rem' : '1.45rem' }}>
+                                                        {totalUnresolvedVariance >= 0 ? '+' : ''}{formatCurrency(totalUnresolvedVariance)}
+                                                    </h3>
+                                                </div>
+                                            )}
                                         </div>
 
-                                        <div style={{ 
-                                            display: 'grid', 
-                                            gridTemplateColumns: isMobile ? '1fr' : '1fr 350px', 
-                                            gap: '1.5rem' 
+                                        <div style={{
+                                            display: 'grid',
+                                            gridTemplateColumns: isMobile ? '1fr' : '1fr 350px',
+                                            gap: '1.5rem'
                                         }}>
                                             <div className="glass-panel" style={{ padding: '0', overflow: 'hidden' }}>
                                                 <div style={{ overflowX: 'auto' }}>
-                                                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: isMobile ? '600px' : 'auto' }}>
+                                                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: isMobile ? '650px' : 'auto' }}>
                                                         <thead>
                                                             <tr style={{ background: 'rgba(255,255,255,0.02)', borderBottom: '1px solid var(--glass-border)' }}>
-                                                                <th style={{ padding: isMobile ? '0.75rem' : '1.25rem 1rem', fontSize: '0.75rem' }}>PERIOD</th>
-                                                                <th style={{ padding: isMobile ? '0.75rem' : '1.25rem 1rem', fontSize: '0.75rem' }}>NET PROFIT</th>
-                                                                {profitStakeholders.map(s => <th key={s.id} style={{ padding: isMobile ? '0.75rem' : '1rem', fontSize: '0.75rem' }}>{s.name}</th>)}
+                                                                <th style={{ padding: isMobile ? '0.75rem' : '1.15rem 1rem', fontSize: '0.75rem' }}>PERIOD</th>
+                                                                <th style={{ padding: isMobile ? '0.75rem' : '1.15rem 1rem', fontSize: '0.75rem' }}>NET PROFIT</th>
+                                                                {profitStakeholders.map(s => <th key={s.id} style={{ padding: isMobile ? '0.75rem' : '1rem', fontSize: '0.75rem' }}>{s.name} ({s.default_percent}%)</th>)}
                                                                 <th style={{ padding: isMobile ? '0.75rem' : '1rem', fontSize: '0.75rem', color: '#f59e0b' }}>RESERVE</th>
                                                             </tr>
                                                         </thead>
-                                                    <tbody>
-                                                        {yearlyData.filter(m => m.isActive).map(month => {
-                                                            const mProfit = month.netProfit || 0;
-                                                            const mOverride = profitMonthlySettings.find(s => s.month_year === `${month.name} ${selectedYear}`);
-                                                            const activeReservePct = mOverride ? parseFloat(mOverride.reserve_percentage) : profitReservePct;
-                                                            const reserved = (mProfit * activeReservePct) / 100;
-                                                            return (
-                                                                <tr key={month.name} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
-                                                                    <td style={{ padding: '1.25rem 1rem', fontWeight: 700 }}>{month.name}</td>
-                                                                    <td style={{ padding: '1.25rem 1rem', fontWeight: 800, color: mProfit < 0 ? '#ef4444' : '#10b981' }}>{formatCurrency(mProfit)}</td>
-                                                                    {profitStakeholders.map(s => {
-                                                                        const p = profitPayouts.find(pa => pa.stakeholder_id === s.id && pa.month_year === `${month.name} ${selectedYear}`);
-                                                                        const status = p?.status || 'pending';
-                                                                        const share = (mProfit * (parseFloat(s.default_percent) || 0)) / 100;
-                                                                        const cellColor = share < 0 ? '#ef4444' : (status === 'paid' ? '#10b981' : '#3b82f6');
-                                                                        return (
-                                                                            <td key={s.id} style={{ padding: '1rem' }}>
-                                                                                <div style={{ color: cellColor, fontWeight: 700 }}>{formatCurrency(share)}</div>
-                                                                                <select
-                                                                                    value={status}
-                                                                                    onChange={async (e) => {
-                                                                                        const newVal = e.target.value;
-                                                                                        if (p) await supabase.from('profit_payouts').update({ status: newVal, amount: share, paid_at: newVal === 'paid' ? new Date().toISOString() : null }).eq('id', p.id);
-                                                                                        else await supabase.from('profit_payouts').insert({ stakeholder_id: s.id, month_year: `${month.name} ${selectedYear}`, amount: share, status: newVal, paid_at: newVal === 'paid' ? new Date().toISOString() : null });
-                                                                                        await logProfitHubAction('Status Change', { month: `${month.name} ${selectedYear}`, stakeholder: s.name, status: newVal });
-                                                                                        await fetchProfitHubData();
-                                                                                    }}
-                                                                                    style={{ fontSize: '0.65rem', padding: '0.2rem', borderRadius: '4px', border: '1px solid var(--glass-border)', background: 'transparent', color: cellColor }}
-                                                                                >
-                                                                                    <option value="pending">Wait</option>
-                                                                                    <option value="paid">Paid</option>
-                                                                                </select>
-                                                                            </td>
-                                                                        );
-                                                                    })}
-                                                                    <td style={{ padding: '1rem', fontWeight: 700, color: reserved < 0 ? '#ef4444' : '#f59e0b' }}>{formatCurrency(reserved)}</td>
-                                                                </tr>
-                                                            );
-                                                        })}
-                                                    </tbody>
-                                                </table>
+                                                        <tbody>
+                                                            {yearlyData.filter(m => m.isActive).map(month => {
+                                                                const mProfit = month.netProfit || 0;
+                                                                const monthYear = `${month.name} ${selectedYear}`;
+                                                                const isMonthClosed = effectiveClosedSet.has(monthYear);
+                                                                const closingInfo = effectiveClosingsMap[monthYear];
+                                                                const mOverride = profitMonthlySettings.find(s => s.month_year === monthYear);
+                                                                const activeReservePct = mOverride ? parseFloat(mOverride.reserve_percentage) : profitReservePct;
+                                                                const reserved = (mProfit * activeReservePct) / 100;
+                                                                const nextOpenMonth = findNextOpenMonthYear(monthYear, effectiveClosedSet);
+
+                                                                return (
+                                                                    <tr key={month.name} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)', verticalAlign: 'top' }}>
+                                                                        <td style={{ padding: '1rem', fontWeight: 700 }}>
+                                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                                                                <span>{month.name}</span>
+                                                                                {isMonthClosed && (
+                                                                                    <span
+                                                                                        title={closingInfo?.closed_at ? `Closed on ${new Date(closingInfo.closed_at).toLocaleDateString('en-IN')}` : 'Month Closed'}
+                                                                                        style={{
+                                                                                            display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+                                                                                            padding: '0.12rem 0.45rem', borderRadius: '999px',
+                                                                                            background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.35)',
+                                                                                            color: '#fbbf24', fontSize: '0.62rem', fontWeight: 700
+                                                                                        }}
+                                                                                    >
+                                                                                        <Lock size={10} /> Closed
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                        </td>
+                                                                        <td style={{ padding: '1rem', fontWeight: 800, color: mProfit < 0 ? '#ef4444' : '#10b981' }}>
+                                                                            {formatCurrency(mProfit)}
+                                                                        </td>
+                                                                        {profitStakeholders.map(s => {
+                                                                            const p = profitPayouts.find(pa => pa.stakeholder_id === s.id && pa.month_year === monthYear);
+                                                                            const status = p?.status || 'pending';
+                                                                            const isPaid = status === 'paid';
+                                                                            const liveBaseShare = (mProfit * (parseFloat(s.default_percent) || 0)) / 100;
+                                                                            const carryAdj = Number(p?.carry_forward_adjustment || 0);
+                                                                            const effectivePendingAmount = liveBaseShare + carryAdj;
+                                                                            const frozenPaidAmount = isPaid
+                                                                                ? ((p && p.amount !== null && p.amount !== undefined && !isNaN(Number(p.amount))) ? Number(p.amount) : liveBaseShare)
+                                                                                : effectivePendingAmount;
+
+                                                                            const carryEligible = isCarryForwardEligibleMonth(monthYear);
+                                                                            const rawVariance = (isPaid && carryEligible) ? ((liveBaseShare + carryAdj) - frozenPaidAmount) : 0;
+                                                                            const alreadyCarried = Number(p?.variance_carried_amount || 0);
+                                                                            const remainingVariance = (isPaid && carryEligible) ? (rawVariance - alreadyCarried) : 0;
+                                                                            const cellKey = `${s.id}-${monthYear}`;
+                                                                            const isStatusBusy = payoutStatusBusyKey === cellKey;
+                                                                            const isCarryBusy = carryBusyKey === cellKey;
+
+                                                                            return (
+                                                                                <td key={s.id} style={{ padding: '0.9rem 1rem' }}>
+                                                                                    {isPaid ? (
+                                                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                                                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                                                                                <span style={{ color: frozenPaidAmount < 0 ? '#ef4444' : '#10b981', fontWeight: 800 }}>
+                                                                                                    {formatCurrency(frozenPaidAmount)}
+                                                                                                </span>
+                                                                                                <span
+                                                                                                    title={p?.paid_at ? `Paid & Frozen on ${new Date(p.paid_at).toLocaleDateString('en-IN')}` : 'Paid & Frozen'}
+                                                                                                    style={{
+                                                                                                        display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+                                                                                                        padding: '0.1rem 0.4rem', borderRadius: '4px',
+                                                                                                        background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.3)',
+                                                                                                        color: '#34d399', fontSize: '0.62rem', fontWeight: 700
+                                                                                                    }}
+                                                                                                >
+                                                                                                    <Lock size={9} /> Paid
+                                                                                                </span>
+                                                                                            </div>
+
+                                                                                            {Math.abs(rawVariance) >= 1 && (
+                                                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                                                                                                    <span
+                                                                                                        title={`Current recalculated share is ${formatCurrency(liveBaseShare + carryAdj)} vs frozen paid ${formatCurrency(frozenPaidAmount)}`}
+                                                                                                        style={{
+                                                                                                            display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                                                                                                            width: 'fit-content',
+                                                                                                            padding: '0.12rem 0.45rem', borderRadius: '4px',
+                                                                                                            background: Math.abs(remainingVariance) >= 1 ? 'rgba(245, 158, 11, 0.15)' : 'rgba(148, 163, 184, 0.14)',
+                                                                                                            border: `1px solid ${Math.abs(remainingVariance) >= 1 ? 'rgba(245, 158, 11, 0.35)' : 'rgba(148, 163, 184, 0.3)'}`,
+                                                                                                            color: Math.abs(remainingVariance) >= 1 ? '#fbbf24' : '#94a3b8',
+                                                                                                            fontSize: '0.65rem', fontWeight: 700
+                                                                                                        }}
+                                                                                                    >
+                                                                                                        Var: {rawVariance >= 0 ? '+' : ''}{formatCurrency(rawVariance)}
+                                                                                                        {p?.variance_carried_to_month && Math.abs(remainingVariance) < 1 && (
+                                                                                                            <span style={{ color: '#34d399' }}>✓ → {p.variance_carried_to_month}</span>
+                                                                                                        )}
+                                                                                                    </span>
+
+                                                                                                    {isAdmin && Math.abs(remainingVariance) >= 1 && nextOpenMonth && (
+                                                                                                        <button
+                                                                                                            disabled={isCarryBusy}
+                                                                                                            onClick={() => handleCarryForwardVariance(p, s, monthYear, remainingVariance)}
+                                                                                                            style={{
+                                                                                                                display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                                                                                                                width: 'fit-content',
+                                                                                                                padding: '0.18rem 0.5rem', borderRadius: '4px',
+                                                                                                                background: 'rgba(168, 85, 247, 0.16)', border: '1px solid rgba(168, 85, 247, 0.4)',
+                                                                                                                color: '#d8b4fe', fontSize: '0.64rem', fontWeight: 700,
+                                                                                                                cursor: isCarryBusy ? 'wait' : 'pointer'
+                                                                                                            }}
+                                                                                                        >
+                                                                                                            <ArrowRight size={10} />
+                                                                                                            {isCarryBusy ? 'Carrying...' : `Carry Fwd → ${nextOpenMonth}`}
+                                                                                                        </button>
+                                                                                                    )}
+                                                                                                </div>
+                                                                                            )}
+
+                                                                                            {isAdmin && p?.id && (
+                                                                                                <button
+                                                                                                    onClick={() => {
+                                                                                                        setOverrideModal({
+                                                                                                            payout: p,
+                                                                                                            stakeholder: s,
+                                                                                                            monthYear,
+                                                                                                            currentAmount: frozenPaidAmount,
+                                                                                                            currentStatus: 'paid',
+                                                                                                            liveBaseShare,
+                                                                                                            carryAdj
+                                                                                                        });
+                                                                                                        setOverrideAction('revert');
+                                                                                                        setOverrideAmount(String(frozenPaidAmount.toFixed(2)));
+                                                                                                        setOverrideReason('');
+                                                                                                        setOverrideError('');
+                                                                                                    }}
+                                                                                                    style={{
+                                                                                                        display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                                                                                                        width: 'fit-content',
+                                                                                                        padding: '0.15rem 0.45rem', borderRadius: '4px',
+                                                                                                        background: 'rgba(255, 255, 255, 0.04)', border: '1px solid var(--glass-border)',
+                                                                                                        color: 'var(--text-secondary)', fontSize: '0.63rem', fontWeight: 600,
+                                                                                                        cursor: 'pointer'
+                                                                                                    }}
+                                                                                                >
+                                                                                                    <RotateCcw size={9} /> Undo / Edit
+                                                                                                </button>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    ) : (
+                                                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                                                                                            <div style={{ color: effectivePendingAmount < 0 ? '#ef4444' : '#3b82f6', fontWeight: 700 }}>
+                                                                                                {formatCurrency(effectivePendingAmount)}
+                                                                                            </div>
+                                                                                            {Math.abs(carryAdj) >= 0.01 && (
+                                                                                                <span
+                                                                                                    title={p?.carry_forward_notes || 'Carry-forward adjustment from prior closed/paid month'}
+                                                                                                    style={{
+                                                                                                        display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+                                                                                                        width: 'fit-content',
+                                                                                                        padding: '0.1rem 0.4rem', borderRadius: '4px',
+                                                                                                        background: 'rgba(168, 85, 247, 0.14)', border: '1px solid rgba(168, 85, 247, 0.35)',
+                                                                                                        color: '#d8b4fe', fontSize: '0.62rem', fontWeight: 700
+                                                                                                    }}
+                                                                                                >
+                                                                                                    Carry-Fwd: {carryAdj >= 0 ? '+' : ''}{formatCurrency(carryAdj)}
+                                                                                                </span>
+                                                                                            )}
+                                                                                            {isAdmin ? (
+                                                                                                <button
+                                                                                                    disabled={isStatusBusy}
+                                                                                                    onClick={() => handleMarkPayoutPaid(s, monthYear, mProfit, p, effectivePendingAmount)}
+                                                                                                    style={{
+                                                                                                        display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                                                                                                        width: 'fit-content',
+                                                                                                        padding: '0.2rem 0.55rem', borderRadius: '4px',
+                                                                                                        background: 'rgba(59, 130, 246, 0.14)', border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                                                                        color: '#60a5fa', fontSize: '0.66rem', fontWeight: 700,
+                                                                                                        cursor: isStatusBusy ? 'wait' : 'pointer'
+                                                                                                    }}
+                                                                                                >
+                                                                                                    {isStatusBusy ? 'Freezing...' : 'Mark Paid & Freeze'}
+                                                                                                </button>
+                                                                                            ) : (
+                                                                                                <span style={{ fontSize: '0.64rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Pending</span>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    )}
+                                                                                </td>
+                                                                            );
+                                                                        })}
+                                                                        <td style={{ padding: '1rem', fontWeight: 700, color: reserved < 0 ? '#ef4444' : '#f59e0b' }}>{formatCurrency(reserved)}</td>
+                                                                    </tr>
+                                                                );
+                                                            })}
+                                                        </tbody>
+                                                    </table>
                                                 </div>
                                             </div>
                                             <div className="glass-panel" style={{ padding: '1.5rem' }}>
@@ -2868,15 +3295,21 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                                                             </div>
                                                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                                                                 <div style={{ padding: '0.75rem', background: s.paid < 0 ? 'rgba(239, 68, 68, 0.05)' : 'rgba(16, 185, 129, 0.05)', borderRadius: '0.75rem', border: s.paid < 0 ? '1px solid rgba(239, 68, 68, 0.1)' : '1px solid rgba(16, 185, 129, 0.1)' }}>
-                                                                    <p style={{ margin: 0, fontSize: '0.6rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, marginBottom: '0.25rem' }}>Paid</p>
+                                                                    <p style={{ margin: 0, fontSize: '0.6rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, marginBottom: '0.25rem' }}>Paid (Frozen)</p>
                                                                     <p style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: s.paid < 0 ? '#ef4444' : '#10b981' }}>{formatCurrency(s.paid)}</p>
                                                                 </div>
                                                                 <div style={{ padding: '0.75rem', background: 'rgba(239, 68, 68, 0.05)', borderRadius: '0.75rem', border: '1px solid rgba(239, 68, 68, 0.1)' }}>
-                                                                    <p style={{ margin: 0, fontSize: '0.6rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, marginBottom: '0.25rem' }}>Balance</p>
+                                                                    <p style={{ margin: 0, fontSize: '0.6rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700, marginBottom: '0.25rem' }}>Pending Balance</p>
                                                                     <p style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#ef4444' }}>{formatCurrency(s.pending)}</p>
                                                                 </div>
                                                             </div>
-                                                            <div style={{ marginTop: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', opacity: 0.6 }}>
+                                                            {Math.abs(s.variance) >= 1 && (
+                                                                <div style={{ marginTop: '0.65rem', padding: '0.5rem 0.7rem', borderRadius: '0.5rem', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                                                    <span style={{ fontSize: '0.68rem', color: '#fbbf24', fontWeight: 700 }}>Unresolved Variance</span>
+                                                                    <span style={{ fontSize: '0.78rem', color: '#fbbf24', fontWeight: 800 }}>{s.variance >= 0 ? '+' : ''}{formatCurrency(s.variance)}</span>
+                                                                </div>
+                                                            )}
+                                                            <div style={{ marginTop: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', opacity: 0.75 }}>
                                                                 <span style={{ fontSize: '0.7rem', fontWeight: 600 }}>Total Entitlement</span>
                                                                 <span style={{ fontSize: '0.85rem', fontWeight: 700, color: s.total < 0 ? '#ef4444' : 'var(--text-primary)' }}>{formatCurrency(s.total)}</span>
                                                             </div>
@@ -3515,6 +3948,153 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                         </div>
                     </div>
                 </div>
+            )}
+            {overrideModal && createPortal(
+                <div style={{
+                    position: 'fixed', inset: 0, zIndex: 10050,
+                    background: 'rgba(2, 6, 23, 0.78)', backdropFilter: 'blur(6px)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem'
+                }}>
+                    <div style={{
+                        width: '100%', maxWidth: '480px',
+                        background: '#0f172a', border: '1px solid rgba(245, 158, 11, 0.35)',
+                        borderRadius: '1rem', padding: '1.5rem', boxShadow: '0 24px 60px rgba(0,0,0,0.6)',
+                        color: '#f8fafc'
+                    }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
+                            <div>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.72rem', fontWeight: 700, color: '#fbbf24', textTransform: 'uppercase', marginBottom: '0.25rem' }}>
+                                    <Unlock size={13} /> Audited Admin Override
+                                </div>
+                                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>
+                                    {overrideModal.stakeholder.name} — {overrideModal.monthYear}
+                                </h3>
+                            </div>
+                            <button
+                                onClick={() => !overrideBusy && setOverrideModal(null)}
+                                style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div style={{
+                            padding: '0.75rem 0.9rem', borderRadius: '0.6rem',
+                            background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)',
+                            fontSize: '0.82rem', marginBottom: '1rem', display: 'flex', flexDirection: 'column', gap: '0.3rem'
+                        }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                <span style={{ color: '#94a3b8' }}>Current Frozen Paid Amount:</span>
+                                <strong style={{ color: '#34d399' }}>{formatCurrency(overrideModal.currentAmount)}</strong>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                <span style={{ color: '#94a3b8' }}>Live Recalculated Share:</span>
+                                <strong>{formatCurrency(overrideModal.liveBaseShare + overrideModal.carryAdj)}</strong>
+                            </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem', marginBottom: '1rem' }}>
+                            <button
+                                type="button"
+                                onClick={() => setOverrideAction('revert')}
+                                style={{
+                                    padding: '0.6rem', borderRadius: '0.55rem', cursor: 'pointer', fontWeight: 700, fontSize: '0.8rem',
+                                    background: overrideAction === 'revert' ? 'rgba(245, 158, 11, 0.18)' : 'rgba(255,255,255,0.03)',
+                                    border: `1px solid ${overrideAction === 'revert' ? '#f59e0b' : 'rgba(255,255,255,0.1)'}`,
+                                    color: overrideAction === 'revert' ? '#fbbf24' : '#94a3b8'
+                                }}
+                            >
+                                Undo Paid → Pending
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setOverrideAction('edit_amount')}
+                                style={{
+                                    padding: '0.6rem', borderRadius: '0.55rem', cursor: 'pointer', fontWeight: 700, fontSize: '0.8rem',
+                                    background: overrideAction === 'edit_amount' ? 'rgba(59, 130, 246, 0.18)' : 'rgba(255,255,255,0.03)',
+                                    border: `1px solid ${overrideAction === 'edit_amount' ? '#3b82f6' : 'rgba(255,255,255,0.1)'}`,
+                                    color: overrideAction === 'edit_amount' ? '#60a5fa' : '#94a3b8'
+                                }}
+                            >
+                                Edit Paid Amount
+                            </button>
+                        </div>
+
+                        {overrideAction === 'edit_amount' && (
+                            <div style={{ marginBottom: '1rem' }}>
+                                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#cbd5e1', marginBottom: '0.35rem' }}>
+                                    New Frozen Paid Amount (₹)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    value={overrideAmount}
+                                    onChange={(e) => setOverrideAmount(e.target.value)}
+                                    style={{
+                                        width: '100%', padding: '0.65rem 0.8rem', borderRadius: '0.5rem',
+                                        background: 'rgba(15, 23, 42, 0.9)', border: '1px solid rgba(148, 163, 184, 0.3)',
+                                        color: '#f8fafc', fontSize: '0.9rem', fontWeight: 700, boxSizing: 'border-box'
+                                    }}
+                                />
+                            </div>
+                        )}
+
+                        <div style={{ marginBottom: '1rem' }}>
+                            <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#cbd5e1', marginBottom: '0.35rem' }}>
+                                Audit Reason (Mandatory — recorded in immutable log) *
+                            </label>
+                            <textarea
+                                rows={3}
+                                placeholder="e.g., Bank transfer was corrected / marked paid by mistake..."
+                                value={overrideReason}
+                                onChange={(e) => setOverrideReason(e.target.value)}
+                                style={{
+                                    width: '100%', padding: '0.65rem 0.8rem', borderRadius: '0.5rem',
+                                    background: 'rgba(15, 23, 42, 0.9)', border: '1px solid rgba(148, 163, 184, 0.3)',
+                                    color: '#f8fafc', fontSize: '0.85rem', resize: 'vertical', boxSizing: 'border-box'
+                                }}
+                            />
+                        </div>
+
+                        {overrideError && (
+                            <div style={{
+                                marginBottom: '0.85rem', padding: '0.6rem 0.75rem', borderRadius: '0.5rem',
+                                background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)',
+                                color: '#fca5a5', fontSize: '0.78rem', fontWeight: 600
+                            }}>
+                                {overrideError}
+                            </div>
+                        )}
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.65rem' }}>
+                            <button
+                                type="button"
+                                disabled={overrideBusy}
+                                onClick={() => setOverrideModal(null)}
+                                style={{
+                                    padding: '0.55rem 1rem', borderRadius: '0.5rem', cursor: 'pointer',
+                                    background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)',
+                                    color: '#cbd5e1', fontSize: '0.82rem', fontWeight: 600
+                                }}
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={overrideBusy}
+                                onClick={handleAdminOverrideSubmit}
+                                style={{
+                                    padding: '0.55rem 1.15rem', borderRadius: '0.5rem', cursor: overrideBusy ? 'wait' : 'pointer',
+                                    background: '#f59e0b', border: 'none',
+                                    color: '#0f172a', fontSize: '0.82rem', fontWeight: 800
+                                }}
+                            >
+                                {overrideBusy ? 'Logging & Applying...' : 'Confirm Audited Override'}
+                            </button>
+                        </div>
+                    </div>
+                </div>,
+                document.body
             )}
             <OperationalAnalysisModal 
                 isOpen={showOperationalAnalysisModal}

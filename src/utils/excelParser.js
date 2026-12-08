@@ -214,11 +214,17 @@ export const parseExcelFile = (files) => {
 
 
                     // --- TYPE 3: SALES SUMMARY (Invoicewise) ---
-                    else if ((contentString.includes('particulars') || contentString.includes('description')) && 
-                             contentString.includes('amount') && 
+                    else if ((contentString.includes('particulars') || contentString.includes('description')) &&
+                             contentString.includes('amount') &&
                              !contentString.includes('supplier') &&
                              !fileNameClean.includes('itemwise') &&
-                             !sheetName.toLowerCase().includes('itemwise')) {
+                             !sheetName.toLowerCase().includes('itemwise') &&
+                             !fileNameClean.includes('customerwise') &&
+                             !sheetName.toLowerCase().includes('customerwise') &&
+                             !fileNameClean.includes('partywise') &&
+                             !sheetName.toLowerCase().includes('partywise') &&
+                             !fileNameClean.includes('receivable') &&
+                             !sheetName.toLowerCase().includes('receivable')) {
                         debugLog.push("Matched Type 3 (Sales Summary)");
                         let headerRowIdx = -1;
                         let amountColIdx = -1;
@@ -367,7 +373,7 @@ export const parseExcelFile = (files) => {
                                         type = 'Return';
                                     }
 
-                                    if (finalDate) {
+                                    if (finalDate && currentInvoiceNo) {
                                         mergedData.transactions.push({
                                             id: `txn-${finalDate}-${amount}-${index}`,
                                             parsedDate: finalDate, // DB Column: date
@@ -378,9 +384,11 @@ export const parseExcelFile = (files) => {
                                             originalDesc: colParticulars || (isStructureTotal ? 'Invoice Total' : 'Item'), // DB Column: item_name
                                             // Priority: 1. Stateful Customer (Header), 2. Column Customer
                                             customerName: currentCustomer || ((custColIdx !== -1 && row[custColIdx]) ? String(row[custColIdx]).trim() : null),
-                                            invoiceNo: currentInvoiceNo || `INV-MISSING-${index}` // DB Column: invoice_no
+                                            invoiceNo: currentInvoiceNo // DB Column: invoice_no (never fabricate INV-MISSING)
                                         });
                                         extractedCount++;
+                                    } else if (!currentInvoiceNo) {
+                                        if (extractedCount === 0) debugLog.push(`Type 3: Row skipped due to missing invoice header (preventing INV-MISSING). Row: ${valStr}`);
                                     } else {
                                         if (extractedCount === 0) debugLog.push(`Type 3: Row skipped due to missing date. Row: ${valStr}`);
                                     }

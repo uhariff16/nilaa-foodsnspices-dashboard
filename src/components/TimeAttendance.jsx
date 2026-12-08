@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
-import { Upload, Users, Clock, DollarSign, Calendar, FileText, Download, ArrowLeft, TrendingUp, Trash2, UserCheck, UserMinus, Pencil, User, LogOut, Plus, Sun, Moon, CheckCircle, XCircle, AlertTriangle } from 'lucide-react';
+import { Upload, Users, Clock, DollarSign, Calendar, FileText, Download, ArrowLeft, TrendingUp, Trash2, UserCheck, UserMinus, Pencil, User, LogOut, Plus, Sun, Moon, CheckCircle, XCircle, AlertTriangle, Lock } from 'lucide-react';
+import { fetchMonthlyClosingState, isoDateToMonthYear, MONTH_NAMES } from '../utils/monthlyClosingUtils';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { supabase } from '../lib/supabaseClient';
@@ -115,6 +116,9 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
         return () => window.removeEventListener('resize', handleResize);
     }, []);
     const { user, role, logout: authLogout, canAccessPayouts, hasPermission } = useAuth();
+    const isAdmin = role === 'admin';
+    const [closedMonths, setClosedMonths] = useState([]);
+    const [closingsByMonth, setClosingsByMonth] = useState({});
     const canViewPayouts = role === 'admin' || hasPermission('attendance.payouts') || hasPermission('attendance.salaries');
     const canViewCalculator = role === 'admin' || hasPermission('attendance.salaryCalculator');
     const { theme, toggleTheme } = useTheme();
@@ -148,6 +152,12 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
 
     // Initial Load from DB
     useEffect(() => {
+        fetchMonthlyClosingState().then(state => {
+            if (state) {
+                setClosedMonths(state.closedMonths || []);
+                setClosingsByMonth(state.closingsByMonth || {});
+            }
+        }).catch(() => {});
         if (employees.length > 0) {
             fetchAttendance();
             fetchPayments();
@@ -346,8 +356,26 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
         }
     }, [ledgerYear, employees]);
 
+    const checkClosedMonthWrite = (isoDate, actionLabel = 'modify this record') => {
+        const mLabel = isoDateToMonthYear(isoDate);
+        if (!mLabel || !closedMonths.includes(mLabel)) return true;
+        if (!isAdmin) {
+            alert(`${mLabel} is CLOSED & FROZEN. Only an Administrator can modify attendance or payroll records for a closed month.`);
+            return false;
+        }
+        return window.confirm(`${mLabel} is CLOSED & FROZEN.\n\nProceeding to ${actionLabel} as Admin will be automatically recorded in the Monthly Closing Audit Log. Continue?`);
+    };
+
+    const selectedPeriodLabel = (monthFilter && yearFilter) ? `${MONTH_NAMES[monthFilter - 1]} ${yearFilter}` : '';
+    const isSelectedPeriodClosed = Boolean(selectedPeriodLabel && closedMonths.includes(selectedPeriodLabel));
+
     const deletePayment = async (id) => {
-        if (!window.confirm("Are you sure you want to delete this payment record?")) return;
+        const target = paymentData.find(p => p.id === id) || yearlyPayments.find(p => p.id === id);
+        if (target?.date && closedMonths.includes(isoDateToMonthYear(target.date))) {
+            if (!checkClosedMonthWrite(target.date, 'delete this salary/bonus payment')) return;
+        } else if (!window.confirm("Are you sure you want to delete this payment record?")) {
+            return;
+        }
         try {
             const { error } = await supabase.from('employee_payments').delete().eq('id', id);
             if (error) throw error;
@@ -361,6 +389,7 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
 
     const submitDeletionRequest = async () => {
         if (!deleteReason.trim()) return alert("Please provide a reason for deletion.");
+        if (!checkClosedMonthWrite(recordToRequest?.date, 'request deletion for this attendance log')) return;
         try {
             const { error } = await supabase
                 .from('employee_attendance')
@@ -399,7 +428,13 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
     };
 
     const handleDelete = async (row, isApproved = false) => {
-        if (isApproved || window.confirm(`Are you sure you want to delete the attendance log for ${row.name} on ${row.date}?`)) {
+        const rowMonth = isoDateToMonthYear(row?.date);
+        if (rowMonth && closedMonths.includes(rowMonth)) {
+            if (!checkClosedMonthWrite(row.date, `delete attendance log for ${row.name}`)) return;
+        } else if (!isApproved && !window.confirm(`Are you sure you want to delete the attendance log for ${row.name} on ${row.date}?`)) {
+            return;
+        }
+        {
             try {
                 const { error } = await supabase
                     .from('employee_attendance')
@@ -592,6 +627,20 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
     };
 
     const autoSyncToDatabase = async (data) => {
+        const hitClosed = Array.from(new Set(
+            (data || []).map(r => isoDateToMonthYear(r.date)).filter(m => m && closedMonths.includes(m))
+        ));
+        if (hitClosed.length > 0) {
+            if (!isAdmin) {
+                alert(`Upload blocked: the uploaded attendance sheet contains dates in CLOSED month(s): ${hitClosed.join(', ')}. Only Admin can import into closed months.`);
+                fetchAttendance();
+                return;
+            }
+            if (!window.confirm(`WARNING: This attendance sheet contains rows in CLOSED month(s): ${hitClosed.join(', ')}.\n\nImporting as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                fetchAttendance();
+                return;
+            }
+        }
         setIsSaving(true);
         try {
             const records = data.map(row => ({
@@ -1401,6 +1450,35 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
             />
 
             {/* Tab Selection */}
+            {isSelectedPeriodClosed && (
+                <div style={{
+                    marginBottom: '1.25rem',
+                    padding: '0.7rem 1rem',
+                    borderRadius: '0.75rem',
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.5rem',
+                    fontSize: '0.84rem',
+                    color: '#fde68a'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+                        <Lock size={15} color="#fbbf24" />
+                        <strong>{selectedPeriodLabel} Attendance & Payroll is Closed & Frozen</strong>
+                        {closingsByMonth[selectedPeriodLabel]?.closed_at && (
+                            <span style={{ opacity: 0.85 }}>
+                                (closed {new Date(closingsByMonth[selectedPeriodLabel].closed_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })})
+                            </span>
+                        )}
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                            — {isAdmin ? 'Admin edits are permitted and automatically recorded in the Monthly Closing Audit Log.' : 'Edits and new entries are locked for non-administrators.'}
+                        </span>
+                    </div>
+                </div>
+            )}
             <div style={{ display: 'flex', gap: '1rem', marginBottom: '2rem', borderBottom: '1px solid var(--glass-border)', paddingBottom: '1rem', flexWrap: 'wrap' }}>
                 {hasPermission('attendance.tracking') && (
                     <button
@@ -2536,6 +2614,8 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
                     employees={employees}
                     initialData={editingRecord}
                     activeTab={activeTab}
+                    closedMonths={closedMonths}
+                    isAdmin={isAdmin}
                 />
             )}
 
@@ -2583,7 +2663,7 @@ const TimeAttendance = ({ onBack, hideBack = false }) => {
     );
 };
 
-const ManualEntryModal = ({ onClose, onSave, config, employees, initialData, activeTab = 'attendance' }) => {
+const ManualEntryModal = ({ onClose, onSave, config, employees, initialData, activeTab = 'attendance', closedMonths = [], isAdmin = false }) => {
     const [isMobile, setIsMobile] = useState(window.innerWidth < 1024);
     useEffect(() => {
         const handleResize = () => setIsMobile(window.innerWidth < 1024);
@@ -2657,6 +2737,16 @@ const ManualEntryModal = ({ onClose, onSave, config, employees, initialData, act
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        const entryMonth = isoDateToMonthYear(formData.date);
+        if (entryMonth && closedMonths.includes(entryMonth)) {
+            if (!isAdmin) {
+                alert(`${entryMonth} is CLOSED & FROZEN. Only an Administrator can save ${isPaymentTab ? 'payroll payments' : 'attendance logs'} in a closed month.`);
+                return;
+            }
+            if (!window.confirm(`${entryMonth} is CLOSED & FROZEN.\n\nSaving this ${isPaymentTab ? 'payroll payment' : 'attendance record'} as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
+        }
         setIsSaving(true);
         try {
             if (isPaymentTab) {

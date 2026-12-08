@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Upload, Database, Users, PlusCircle, ArrowLeft, LayoutGrid, Trash2, Settings, User, LogOut, List, ChevronDown, DollarSign, Wallet } from 'lucide-react';
+import { Upload, Database, Users, PlusCircle, ArrowLeft, LayoutGrid, Trash2, Settings, User, LogOut, List, ChevronDown, DollarSign, Wallet, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import AdminDataIngestion from './AdminDataIngestion';
@@ -11,6 +11,7 @@ import AdminSystemSettings from './AdminSystemSettings';
 import HumanResources from './HumanResources';
 import ItemMaster from './ItemMaster';
 import AdminProfitSettings from './AdminProfitSettings';
+import AdminMonthlyClosing from './AdminMonthlyClosing';
 
 const AdminPanel = () => {
     const navigate = useNavigate();
@@ -41,6 +42,7 @@ const AdminPanel = () => {
             label: 'Finance',
             icon: DollarSign,
             items: [
+                { id: 'monthlyClosing', label: 'Monthly Closing', icon: Lock },
                 { id: 'profitConfig', label: 'Profit Settings', icon: Wallet }
             ]
         },
@@ -247,6 +249,7 @@ const AdminPanel = () => {
                         {activeTab === 'manual' && <ManualEntry />}
                         {activeTab === 'hr' && <HumanResources />}
                         {activeTab === 'users' && <AdminUserAccess />}
+                        {activeTab === 'monthlyClosing' && <AdminMonthlyClosing />}
                         {activeTab === 'profitConfig' && <AdminProfitSettings />}
                         {activeTab === 'cleanup' && <AdminCleanup />}
                         {activeTab === 'settings' && <AdminSystemSettings />}

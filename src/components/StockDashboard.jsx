@@ -4,6 +4,7 @@ import gingerIcon from '../assets/ginger.png';
 import garlicIcon from '../assets/garlic.png';
 import { supabase } from '../lib/supabaseClient';
 import ReconciliationDiscrepancyBanner from './ReconciliationDiscrepancyBanner';
+import { isoDateToMonthYear } from '../utils/monthlyClosingUtils';
 
 const extractKgFromItemName = (name) => {
     if (!name) return 1;
@@ -78,7 +79,7 @@ const StockSummaryCard = ({ title, icon, color, opening, purchased, total, used,
 
 
 // Stock Logs Modal Component
-const StockLogsModal = ({ isOpen, onClose, monthlyAdjustments, selectedMonth, isAdmin, onRefresh }) => {
+const StockLogsModal = ({ isOpen, onClose, monthlyAdjustments, selectedMonth, isAdmin, onRefresh, closedMonths = [] }) => {
     const [editingId, setEditingId] = useState(null);
     const [editWeight, setEditWeight] = useState('');
     const [editRemarks, setEditRemarks] = useState('');
@@ -95,6 +96,17 @@ const StockLogsModal = ({ isOpen, onClose, monthlyAdjustments, selectedMonth, is
         if (!editWeight || isNaN(editWeight)) {
             alert("Please enter a valid weight.");
             return;
+        }
+        const adjRow = monthlyAdjustments.find(a => a.id === id);
+        const targetMonth = isoDateToMonthYear(adjRow?.date) || selectedMonth;
+        if (targetMonth && closedMonths.includes(targetMonth)) {
+            if (!isAdmin) {
+                alert(`${targetMonth} is CLOSED & FROZEN. Only Admin can edit adjustments in a closed month.`);
+                return;
+            }
+            if (!window.confirm(`${targetMonth} is CLOSED & FROZEN.\n\nUpdating this adjustment as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
         }
         const { error } = await supabase
             .from('production_logs')
@@ -113,7 +125,19 @@ const StockLogsModal = ({ isOpen, onClose, monthlyAdjustments, selectedMonth, is
     };
 
     const handleDelete = async (id) => {
-        if (!window.confirm("Are you sure you want to delete this manual adjustment record? This will update the available stock calculations.")) return;
+        const adjRow = monthlyAdjustments.find(a => a.id === id);
+        const targetMonth = isoDateToMonthYear(adjRow?.date) || selectedMonth;
+        if (targetMonth && closedMonths.includes(targetMonth)) {
+            if (!isAdmin) {
+                alert(`${targetMonth} is CLOSED & FROZEN. Only Admin can delete adjustments from a closed month.`);
+                return;
+            }
+            if (!window.confirm(`${targetMonth} is CLOSED & FROZEN.\n\nDeleting this adjustment as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
+        } else if (!window.confirm("Are you sure you want to delete this manual adjustment record? This will update the available stock calculations.")) {
+            return;
+        }
         const { error } = await supabase
             .from('production_logs')
             .delete()
@@ -256,7 +280,7 @@ const StockLogsModal = ({ isOpen, onClose, monthlyAdjustments, selectedMonth, is
 };
 
 // Stock Adjustment Modal Component
-const StockAdjustmentModal = ({ isOpen, onClose, onSave, isAdmin, calculatedClosings, monthlyPhysical, selectedMonth, selectedYear }) => {
+const StockAdjustmentModal = ({ isOpen, onClose, onSave, isAdmin, calculatedClosings, monthlyPhysical, selectedMonth, selectedYear, closedMonths = [] }) => {
     const [mode, setMode] = useState('adjustment'); // 'adjustment' | 'transfer'
     const [formData, setFormData] = useState({
         date: new Date().toISOString().split('T')[0],
@@ -341,6 +365,16 @@ const StockAdjustmentModal = ({ isOpen, onClose, onSave, isAdmin, calculatedClos
         if (!formData.weight || isNaN(formData.weight)) {
             alert("Please enter a valid weight.");
             return;
+        }
+        const adjMonth = isoDateToMonthYear(formData.date);
+        if (adjMonth && closedMonths.includes(adjMonth)) {
+            if (!isAdmin) {
+                alert(`${adjMonth} is CLOSED & FROZEN. Only Admin can record stock adjustments in a closed month.`);
+                return;
+            }
+            if (!window.confirm(`${adjMonth} is CLOSED & FROZEN.\n\nRecording this stock ${mode} as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
         }
 
         setIsSaving(true);
@@ -654,7 +688,7 @@ const StockAdjustmentModal = ({ isOpen, onClose, onSave, isAdmin, calculatedClos
 };
 
 // Physical Count Modal Component
-const PhysicalCountModal = ({ isOpen, onClose, onSave, isAdmin }) => {
+const PhysicalCountModal = ({ isOpen, onClose, onSave, isAdmin, closedMonths = [] }) => {
     const [formData, setFormData] = useState({
         date: new Date().toISOString().split('T')[0],
         material: 'GINGER RAW',
@@ -677,6 +711,16 @@ const PhysicalCountModal = ({ isOpen, onClose, onSave, isAdmin }) => {
         if (!formData.weight || isNaN(formData.weight) || parseFloat(formData.weight) < 0) {
             alert("Please enter a valid positive physical count.");
             return;
+        }
+        const countMonth = isoDateToMonthYear(formData.date);
+        if (countMonth && closedMonths.includes(countMonth)) {
+            if (!isAdmin) {
+                alert(`${countMonth} is CLOSED & FROZEN. Only Admin can record physical counts in a closed month.`);
+                return;
+            }
+            if (!window.confirm(`${countMonth} is CLOSED & FROZEN.\n\nRecording this physical count as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
         }
 
         setIsSaving(true);
@@ -817,7 +861,7 @@ const PhysicalCountModal = ({ isOpen, onClose, onSave, isAdmin }) => {
     );
 };
 
-const StockDashboard = ({ productionData, salesData, procurementData, selectedMonth, selectedYear, isAdmin }) => {
+const StockDashboard = ({ productionData, salesData, procurementData, selectedMonth, selectedYear, isAdmin, closedMonths = [] }) => {
     const [isMobile, setIsMobile] = React.useState(window.innerWidth < 1024);
 
     React.useEffect(() => {
@@ -898,8 +942,8 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
 
     const isMonthClosed = useMemo(() => {
         if (selectedMonth === 'Overall') return false;
-        return monthClosedLogs.some(log => log.remarks === selectedMonth);
-    }, [selectedMonth, monthClosedLogs]);
+        return closedMonths.includes(selectedMonth) || monthClosedLogs.some(log => log.remarks === selectedMonth);
+    }, [selectedMonth, monthClosedLogs, closedMonths]);
 
     const handleMarkMonthDone = async () => {
         if (!window.confirm(`Are you sure you want to mark ${selectedMonth} as Done? This will visually stamp the month as reconciled and locked.`)) return;
@@ -1726,6 +1770,7 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
                 monthlyPhysical={monthlyPhysical}
                 selectedMonth={selectedMonth}
                 selectedYear={selectedYear}
+                closedMonths={closedMonths}
             />
 
             <PhysicalCountModal
@@ -1733,6 +1778,7 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
                 onClose={() => setShowPhysicalModal(false)}
                 onSave={() => fetchPhysicalCounts()}
                 isAdmin={isAdmin}
+                closedMonths={closedMonths}
             />
 
             <StockLogsModal
@@ -1741,6 +1787,7 @@ const StockDashboard = ({ productionData, salesData, procurementData, selectedMo
                 monthlyAdjustments={monthlyAdjustments}
                 selectedMonth={selectedMonth}
                 isAdmin={isAdmin}
+                closedMonths={closedMonths}
                 onRefresh={() => fetchAdjustments()}
             />
 

@@ -13,7 +13,8 @@ import TransactionTable from './TransactionTable';
 import SalesSummaryTable from './SalesSummaryTable';
 
 
-import { Menu, RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Menu, RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown, Lock } from 'lucide-react';
+import { isoDateToMonthYear } from '../utils/monthlyClosingUtils';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import CostSimulator from './CostSimulator'; // [NEW]
@@ -75,6 +76,66 @@ const getValueColor = (value, type) => {
     if (type === 'sales') return '#10b981';   // Green for Sales
     if (value > 0) return '#10b981'; // Green for positive Profit
     return 'var(--text-primary)';
+};
+
+// Analyze invoice sequences separately per prefix (e.g., INV- and GST-) so parallel series don't create false gaps
+const analyzeInvoiceSequences = (txns = []) => {
+    const groups = new Map(); // prefix -> { nums: Set<number>, padLen: number }
+
+    (txns || []).forEach(t => {
+        if (!t?.invoiceNo) return;
+        const invStr = String(t.invoiceNo).trim().toUpperCase();
+        if (!invStr || invStr.includes('MISSING')) return;
+
+        const match = invStr.match(/^([A-Z_\s-]*?)(\d+)$/) || invStr.match(/^(.*?)(\d+)/);
+        if (!match) return;
+
+        const rawPrefix = match[1].replace(/\s+/g, '');
+        const prefix = rawPrefix
+            ? (rawPrefix.endsWith('-') ? rawPrefix : `${rawPrefix}-`)
+            : 'INV-';
+        const digitsStr = match[2];
+        const num = parseInt(digitsStr, 10);
+        if (isNaN(num)) return;
+
+        if (!groups.has(prefix)) {
+            groups.set(prefix, { nums: new Set(), padLen: digitsStr.length });
+        }
+        const g = groups.get(prefix);
+        g.nums.add(num);
+        if (digitsStr.length > g.padLen) g.padLen = digitsStr.length;
+    });
+
+    const formatNum = (prefix, n, padLen) => `${prefix}${String(n).padStart(padLen, '0')}`;
+
+    const series = Array.from(groups.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([prefix, g]) => {
+            const sorted = Array.from(g.nums).sort((a, b) => a - b);
+            const min = sorted[0];
+            const max = sorted[sorted.length - 1];
+            const missing = [];
+            for (let i = min; i <= max; i++) {
+                if (!g.nums.has(i)) {
+                    missing.push(formatNum(prefix, i, g.padLen));
+                }
+            }
+            const minLabel = formatNum(prefix, min, g.padLen);
+            const maxLabel = formatNum(prefix, max, g.padLen);
+            return {
+                prefix,
+                count: sorted.length,
+                min,
+                max,
+                minLabel,
+                maxLabel,
+                rangeLabel: `${minLabel} - ${maxLabel}`,
+                missing
+            };
+        });
+
+    const allMissing = series.flatMap(s => s.missing);
+    return { series, allMissing };
 };
 
 const Dashboard = (props) => {
@@ -298,6 +359,10 @@ const Dashboard = (props) => {
         return `${m[d.getMonth()]} ${d.getFullYear()}`;
     });
     const [selectedYear, setSelectedYear] = React.useState(() => String(new Date().getFullYear()));
+    const closedMonths = props.monthlyClosings?.closedMonths || [];
+    const closingsByMonth = props.monthlyClosings?.closingsByMonth || {};
+    const isSelectedMonthClosed = selectedMonth !== 'Overall' && closedMonths.includes(selectedMonth);
+    const selectedMonthClosingInfo = isSelectedMonthClosed ? closingsByMonth[selectedMonth] : null;
 
     useEffect(() => {
         setAlertsDismissed(false);
@@ -575,17 +640,21 @@ const Dashboard = (props) => {
 
     // Derived Data for Tabs (using filteredTransactions)
     // [FIX] Separate Granular Sales from Summary Rows to prevent double counting.
-    // Explicitly filter out MISSING invoices to keep data consistent with expected verified totals.
-    const allSalesTransactions = filteredTransactions.filter(t => 
-        String(t.parsedType).toLowerCase().includes('sale')
-    );
+    // Explicitly filter out synthetic INV-MISSING invoices to keep data consistent with expected verified totals.
+    const allSalesTransactions = filteredTransactions.filter(t => {
+        const typeStr = String(t.parsedType || '').toLowerCase();
+        const invStr = String(t.invoiceNo || '').trim().toUpperCase();
+        if (invStr.startsWith('INV-MISSING-')) return false;
+        return typeStr.includes('sale');
+    });
 
     // Identify Summary Rows (usually Type='Sales Summary' or similar)
     // We assume anything NOT 'Sales Summary' (and is 'Sales') is a granular row.
 
-    // [FIX] New Priority: "Invoice Total" rows from parser
-    const invoiceTotalRows = filteredTransactions.filter(t => 
-        t.parsedType === 'Invoice Total'
+    // [FIX] New Priority: "Invoice Total" rows from parser (excluding synthetic INV-MISSING)
+    const invoiceTotalRows = filteredTransactions.filter(t =>
+        t.parsedType === 'Invoice Total' &&
+        !String(t.invoiceNo || '').trim().toUpperCase().startsWith('INV-MISSING-')
     );
 
     const salesAppearsGranular = allSalesTransactions.filter(t => {
@@ -808,6 +877,7 @@ const Dashboard = (props) => {
         const uniqueTxnsMap = new Map();
         monthTxs.forEach(t => {
             const isSales = String(t.parsedType || '').toLowerCase().includes('sale') || t.parsedType === 'Invoice Total';
+            if (isSales && String(t.invoiceNo || '').trim().toUpperCase().startsWith('INV-MISSING-')) return;
             const key = isSales
                 ? (t.id || `${t.parsedDate}-${t.invoiceNo}-${Number(t.parsedAmount).toFixed(2)}-${Number(t.parsedQty || 0)}-${t.customerName}-${t.name}`)
                 : `${t.parsedDate}-${t.parsedType === 'Supplier_Payment' ? '' : t.invoiceNo}-${Number(t.parsedAmount).toFixed(2)}-${Number(t.parsedQty || 0)}-${t.customerName}-${t.name}`;
@@ -2446,30 +2516,86 @@ const Dashboard = (props) => {
             </div>
 
             {/* Month Selectors (All 12 Months) */}
-            <div className="touch-scroll-row custom-scrollbar" style={{ marginBottom: '1.5rem', display: 'flex', gap: '0.5rem', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: '0.5rem', width: '100%', maxWidth: '100%' }}>
-                {['Overall', ...["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(m => m + ' ' + selectedYear)].map(month => (
-                    <button
-                        key={month}
-                        onClick={() => setSelectedMonth(month)}
-                        style={{
-                            background: selectedMonth === month ? 'var(--accent-primary)' : 'var(--glass-highlight)',
-                            color: selectedMonth === month ? 'white' : 'var(--text-secondary)',
-                            border: '1px solid var(--glass-border)',
-                            padding: '0.5rem 1rem',
-                            borderRadius: '2rem',
-                            cursor: 'pointer',
-                            whiteSpace: 'nowrap',
-                            flexShrink: 0,
-                            minHeight: '38px',
-                            fontSize: '0.875rem',
-                            transition: 'all 0.2s',
-                            fontWeight: selectedMonth === month ? '600' : '400'
-                        }}
-                    >
-                        {month === 'Overall' ? 'Overall' : month.replace(selectedYear, "'" + selectedYear.slice(-2))}
-                    </button >
-                ))}
-            </div >
+            <div className="touch-scroll-row custom-scrollbar" style={{ marginBottom: isSelectedMonthClosed ? '0.85rem' : '1.5rem', display: 'flex', gap: '0.5rem', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: '0.5rem', width: '100%', maxWidth: '100%' }}>
+                {['Overall', ...["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(m => m + ' ' + selectedYear)].map(month => {
+                    const isClosedPill = month !== 'Overall' && closedMonths.includes(month);
+                    return (
+                        <button
+                            key={month}
+                            onClick={() => setSelectedMonth(month)}
+                            title={isClosedPill ? `${month} is Closed & Frozen` : month}
+                            style={{
+                                background: selectedMonth === month ? 'var(--accent-primary)' : 'var(--glass-highlight)',
+                                color: selectedMonth === month ? 'white' : 'var(--text-secondary)',
+                                border: isClosedPill
+                                    ? (selectedMonth === month ? '1px solid rgba(251, 191, 36, 0.9)' : '1px solid rgba(245, 158, 11, 0.45)')
+                                    : '1px solid var(--glass-border)',
+                                padding: '0.5rem 1rem',
+                                borderRadius: '2rem',
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                                flexShrink: 0,
+                                minHeight: '38px',
+                                fontSize: '0.875rem',
+                                transition: 'all 0.2s',
+                                fontWeight: selectedMonth === month ? '600' : '400',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.35rem'
+                            }}
+                        >
+                            <span>{month === 'Overall' ? 'Overall' : month.replace(selectedYear, "'" + selectedYear.slice(-2))}</span>
+                            {isClosedPill && <Lock size={11} color={selectedMonth === month ? '#fde68a' : '#fbbf24'} />}
+                        </button>
+                    );
+                })}
+            </div>
+
+            {isSelectedMonthClosed && (
+                <div style={{
+                    marginBottom: '1.25rem',
+                    padding: '0.65rem 1rem',
+                    borderRadius: '0.75rem',
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.32)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.75rem',
+                    fontSize: '0.82rem'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', color: '#fde68a', flexWrap: 'wrap' }}>
+                        <Lock size={15} color="#fbbf24" />
+                        <strong>{selectedMonth} is Closed & Frozen</strong>
+                        {selectedMonthClosingInfo?.closed_at && (
+                            <span style={{ opacity: 0.85 }}>
+                                (closed {new Date(selectedMonthClosingInfo.closed_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })})
+                            </span>
+                        )}
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                            — {isAdmin ? 'Admin overrides are allowed and automatically logged in the Monthly Closing Audit Trail.' : 'Data is read-only for this period.'}
+                        </span>
+                    </div>
+                    {isAdmin && (
+                        <button
+                            onClick={() => navigate('/admin')}
+                            style={{
+                                padding: '0.3rem 0.7rem',
+                                borderRadius: '0.45rem',
+                                background: 'rgba(245, 158, 11, 0.18)',
+                                border: '1px solid rgba(245, 158, 11, 0.45)',
+                                color: '#fbbf24',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                            }}
+                        >
+                            Manage in Monthly Closing
+                        </button>
+                    )}
+                </div>
+            )}
 
             {/* Navigation Tabs */}
             <div className="touch-scroll-row custom-scrollbar" style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '0.75rem' : '2rem', borderBottom: '1px solid var(--glass-border)', marginBottom: '2rem', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: '0.5rem', width: '100%', maxWidth: '100%' }}>
@@ -2988,43 +3114,21 @@ const Dashboard = (props) => {
                                 });
                             }
 
-                            // 7. Invoice Sequence Gaps Alert
+                            // 7. Invoice Sequence Gaps Alert (evaluated separately per invoice prefix, e.g., INV- vs GST-)
                             if (alertSettings.alert_invoice_gaps_enabled === 'true') {
-                                const uniqueInvoiceNums = [];
-                                const rawPrefixes = new Set();
-                                (salesTransactions || []).forEach(t => {
-                                    if (!t.invoiceNo) return;
-                                    const invStr = String(t.invoiceNo).trim().toUpperCase();
-                                    if (invStr.includes('MISSING')) return;
-                                    const match = invStr.match(/(\d+)/);
-                                    if (match) {
-                                        const num = parseInt(match[1], 10);
-                                        uniqueInvoiceNums.push(num);
-                                        const prefix = invStr.split(match[1])[0] || 'INV-';
-                                        rawPrefixes.add(prefix);
-                                    }
-                                });
-                                
-                                if (uniqueInvoiceNums.length > 0) {
-                                    const min = Math.min(...uniqueInvoiceNums);
-                                    const max = Math.max(...uniqueInvoiceNums);
-                                    const uniqueSorted = Array.from(new Set(uniqueInvoiceNums)).sort((a,b) => a - b);
-                                    const missing = [];
-                                    const defaultPrefix = Array.from(rawPrefixes)[0] || 'INV-';
-                                    for (let i = min; i <= max; i++) {
-                                        if (!uniqueSorted.includes(i)) {
-                                            missing.push(`${defaultPrefix}${i}`);
-                                        }
-                                    }
-                                    if (missing.length > 0) {
-                                        alerts.push({
-                                            id: 'invoice-gaps',
-                                            type: 'warning',
-                                            title: 'Missing Invoice Sequence Gaps Detected',
-                                            desc: `Found ${missing.length} missing invoice gap(s) (e.g. ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '...' : ''}) between range ${defaultPrefix}${min} and ${defaultPrefix}${max} in the ${selectedMonth} ledger.`,
-                                            action: 'Open Sales -> Invoices sub-view and click "Find Gaps" to inspect the full list of missing records.'
-                                        });
-                                    }
+                                const { series, allMissing } = analyzeInvoiceSequences(salesTransactions);
+                                if (allMissing.length > 0) {
+                                    const gappedRanges = series
+                                        .filter(s => s.missing.length > 0)
+                                        .map(s => s.rangeLabel)
+                                        .join(', ');
+                                    alerts.push({
+                                        id: 'invoice-gaps',
+                                        type: 'warning',
+                                        title: 'Missing Invoice Sequence Gaps Detected',
+                                        desc: `Found ${allMissing.length} missing invoice gap(s) (e.g. ${allMissing.slice(0, 3).join(', ')}${allMissing.length > 3 ? '...' : ''}) within ${gappedRanges} in the ${selectedMonth} ledger.`,
+                                        action: 'Open Sales -> Invoices sub-view and click "Find Gaps" to inspect the full list of missing records.'
+                                    });
                                 }
                             }
 
@@ -3652,28 +3756,18 @@ const Dashboard = (props) => {
                                 );
                             })()}
 
-                            {/* Merged Invoice Count + Range */}
+                            {/* Merged Invoice Count + Per-Prefix Range */}
                             {(() => {
-                                // Calculate Min/Max Invoice
-                                const invoiceNos = salesTransactions
-                                    .map(t => t.invoiceNo)
-                                    .filter(val => val !== undefined && val !== null && String(val).trim() !== '');
-
-                                invoiceNos.sort((a, b) => {
-                                    const numA = parseFloat(String(a).replace(/\D/g, ''));
-                                    const numB = parseFloat(String(b).replace(/\D/g, ''));
-                                    if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
-                                    return String(a).localeCompare(String(b));
-                                });
-
-                                const minInv = invoiceNos.length > 0 ? invoiceNos[0] : '-';
-                                const maxInv = invoiceNos.length > 0 ? invoiceNos[invoiceNos.length - 1] : '-';
+                                const { series } = analyzeInvoiceSequences(salesTransactions);
+                                const rangeText = series.length > 0
+                                    ? series.map(s => s.rangeLabel).join(' | ')
+                                    : '-';
 
                                 return (
                                     <Card
                                         title="Total Invoices"
                                         value={salesCount}
-                                        subtext={"Range: " + minInv + " - " + maxInv}
+                                        subtext={series.length > 1 ? rangeText : `Range: ${rangeText}`}
                                         icon={List}
                                         color="245, 158, 11"
                                         isCurrency={false}
@@ -3959,6 +4053,16 @@ const Dashboard = (props) => {
                                     <form onSubmit={async (e) => {
                                         e.preventDefault();
                                         if(!discountForm.invoice_no || !discountForm.discount_amount) return;
+                                        const discountMonth = isoDateToMonthYear(discountForm.discount_date);
+                                        if (discountMonth && closedMonths.includes(discountMonth)) {
+                                            if (!isAdmin) {
+                                                alert(`${discountMonth} is CLOSED. Only an Administrator can add invoice discounts in a closed month.`);
+                                                return;
+                                            }
+                                            if (!window.confirm(`${discountMonth} is CLOSED & FROZEN.\n\nAdding this invoice discount as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                                                return;
+                                            }
+                                        }
                                         setDiscountLoading(true);
                                         const newDiscount = {
                                             invoice_no: discountForm.invoice_no,
@@ -4055,11 +4159,23 @@ const Dashboard = (props) => {
                                                             <td style={{ padding: '0.75rem', color: 'var(--text-secondary)' }}>{d.remarks || '-'}</td>
                                                             <td style={{ padding: '0.75rem', textAlign: 'right' }}>
                                                                 <button onClick={async () => {
-                                                                    if(window.confirm('Remove this discount?')) {
-                                                                        const { error } = await supabase.from('invoice_discounts').delete().eq('id', d.id);
-                                                                        if (!error) {
-                                                                            setInvoiceDiscounts(prev => prev.filter(item => item.id !== d.id));
+                                                                    const discMonth = isoDateToMonthYear(d.discount_date);
+                                                                    if (discMonth && closedMonths.includes(discMonth)) {
+                                                                        if (!isAdmin) {
+                                                                            alert(`${discMonth} is CLOSED. Only an Administrator can remove discounts from a closed month.`);
+                                                                            return;
                                                                         }
+                                                                        if (!window.confirm(`${discMonth} is CLOSED & FROZEN.\n\nRemoving this discount as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                                                                            return;
+                                                                        }
+                                                                    } else if (!window.confirm('Remove this discount?')) {
+                                                                        return;
+                                                                    }
+                                                                    const { error } = await supabase.from('invoice_discounts').delete().eq('id', d.id);
+                                                                    if (!error) {
+                                                                        setInvoiceDiscounts(prev => prev.filter(item => item.id !== d.id));
+                                                                    } else {
+                                                                        alert('Failed to remove discount: ' + error.message);
                                                                     }
                                                                 }} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', textDecoration: 'underline' }}>Remove</button>
                                                             </td>
@@ -4857,8 +4973,19 @@ const Dashboard = (props) => {
 
 
 
-            {activeTab === 'stock' && <StockDashboard productionData={props.productionData} salesData={filteredTransactions} procurementData={props.summaryData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} />}
-            {activeTab === 'production' && <ProductionDashboard data={props.productionData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} />}
+            {activeTab === 'stock' && <StockDashboard productionData={props.productionData} salesData={filteredTransactions} procurementData={props.summaryData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} closedMonths={closedMonths} closingsByMonth={closingsByMonth} />}
+            {activeTab === 'production' && (
+                <ProductionDashboard
+                    data={props.productionData}
+                    selectedMonth={selectedMonth}
+                    selectedYear={selectedYear}
+                    isAdmin={isAdmin}
+                    role={role}
+                    closedMonths={closedMonths}
+                    closingsByMonth={closingsByMonth}
+                    onRefreshProduction={props.onRefreshProduction || onRefresh}
+                />
+            )}
             {
                 activeTab === 'procurement' && (
                     <ProcurementDashboard
@@ -4901,6 +5028,8 @@ const Dashboard = (props) => {
                         purchaseData={props.purchaseData || []}
                         summaryData={props.summaryData || []}
                         invoiceDiscounts={invoiceDiscounts}
+                        closedMonths={closedMonths}
+                        closingsByMonth={closingsByMonth}
                     />
                 )
             }
@@ -4917,6 +5046,8 @@ const Dashboard = (props) => {
                         summaryData={props.summaryData || []}
                         invoiceDiscounts={invoiceDiscounts}
                         forceTab="profitHub"
+                        closedMonths={closedMonths}
+                        closingsByMonth={closingsByMonth}
                     />
                 )
             }
@@ -4944,63 +5075,48 @@ const Dashboard = (props) => {
                         
                         <div style={{ overflowY: 'auto', flex: 1, minHeight: 0 }}>
                             {(() => {
-                                const uniqueInvoiceNums = [];
-                                const numToPrefix = {};
-                                const rawPrefixes = new Set();
-                                
-                                (salesTransactions || []).forEach(t => {
-                                    if (!t.invoiceNo) return;
-                                    const invStr = String(t.invoiceNo).trim().toUpperCase();
-                                    if (invStr.includes('MISSING')) return;
-                                    const match = invStr.match(/(\d+)/);
-                                    if (match) {
-                                        const num = parseInt(match[1], 10);
-                                        uniqueInvoiceNums.push(num);
-                                        const prefix = invStr.split(match[1])[0] || 'INV-';
-                                        numToPrefix[num] = prefix;
-                                        rawPrefixes.add(prefix);
-                                    }
-                                });
-                                
-                                if (uniqueInvoiceNums.length === 0) {
+                                const { series, allMissing } = analyzeInvoiceSequences(salesTransactions);
+
+                                if (series.length === 0) {
                                     return <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-secondary)' }}>No invoices found in this period to analyze.</div>;
                                 }
-                                
-                                const min = Math.min(...uniqueInvoiceNums);
-                                const max = Math.max(...uniqueInvoiceNums);
-                                const uniqueSorted = Array.from(new Set(uniqueInvoiceNums)).sort((a,b) => a - b);
-                                
-                                const missing = [];
-                                const defaultPrefix = Array.from(rawPrefixes)[0] || 'INV-';
-                                for (let i = min; i <= max; i++) {
-                                    if (!uniqueSorted.includes(i)) {
-                                        const prefix = numToPrefix[i] || defaultPrefix;
-                                        missing.push(`${prefix}${i}`);
-                                    }
-                                }
-                                
+
                                 return (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.5rem' }}>
-                                            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid var(--glass-border)', padding: '0.75rem', borderRadius: '0.5rem' }}>
-                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Invoice Range</div>
-                                                <div style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', marginTop: '0.15rem' }}>
-                                                    {defaultPrefix}{min} - {defaultPrefix}{max}
+                                        {/* Per-Series Summary Cards */}
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                                            {series.map(s => (
+                                                <div key={s.prefix} style={{ display: 'grid', gridTemplateColumns: '1fr auto', alignItems: 'center', gap: '0.75rem', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--glass-border)', padding: '0.75rem 1rem', borderRadius: '0.5rem' }}>
+                                                    <div>
+                                                        <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                                            {s.prefix.replace(/-$/, '')} Series ({s.count} invoices)
+                                                        </div>
+                                                        <div style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', marginTop: '0.15rem' }}>
+                                                            {s.rangeLabel}
+                                                        </div>
+                                                    </div>
+                                                    <div style={{
+                                                        fontSize: '0.82rem',
+                                                        fontWeight: 700,
+                                                        padding: '0.25rem 0.65rem',
+                                                        borderRadius: '999px',
+                                                        background: s.missing.length > 0 ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.14)',
+                                                        color: s.missing.length > 0 ? '#f87171' : '#34d399',
+                                                        border: `1px solid ${s.missing.length > 0 ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`
+                                                    }}>
+                                                        {s.missing.length > 0 ? `${s.missing.length} Missing` : 'Intact'}
+                                                    </div>
                                                 </div>
-                                            </div>
-                                            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid var(--glass-border)', padding: '0.75rem', borderRadius: '0.5rem' }}>
-                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Status</div>
-                                                <div style={{ fontSize: '0.95rem', fontWeight: 600, color: missing.length > 0 ? '#ef4444' : '#10b981', marginTop: '0.15rem' }}>
-                                                    {missing.length > 0 ? `${missing.length} Missing Gaps` : 'All Sequence Intact'}
-                                                </div>
-                                            </div>
+                                            ))}
                                         </div>
-                                        
-                                        {missing.length > 0 ? (
+
+                                        {allMissing.length > 0 ? (
                                             <div>
-                                                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.5rem' }}>Missing Invoice Numbers:</div>
+                                                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.5rem' }}>
+                                                    Missing Invoice Numbers ({allMissing.length}):
+                                                </div>
                                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', maxHeight: '200px', overflowY: 'auto', padding: '0.5rem', background: 'rgba(0,0,0,0.15)', borderRadius: '0.5rem' }}>
-                                                    {missing.map((inv, idx) => (
+                                                    {allMissing.map((inv, idx) => (
                                                         <span key={idx} style={{ padding: '0.25rem 0.5rem', background: 'rgba(239, 68, 68, 0.1)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: '0.25rem', fontSize: '0.75rem', fontWeight: 500 }}>
                                                             {inv}
                                                         </span>
@@ -5008,10 +5124,12 @@ const Dashboard = (props) => {
                                                 </div>
                                             </div>
                                         ) : (
-                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '2rem', background: 'rgba(16, 185, 129, 0.05)', border: '1px solid rgba(16, 185, 129, 0.15)', borderRadius: '0.5rem', gap: '0.5rem', textAlign: 'center' }}>
+                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '1.75rem', background: 'rgba(16, 185, 129, 0.05)', border: '1px solid rgba(16, 185, 129, 0.15)', borderRadius: '0.5rem', gap: '0.5rem', textAlign: 'center' }}>
                                                 <span style={{ fontSize: '1.5rem' }}>✅</span>
-                                                <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#10b981' }}>No gaps found in sequence!</div>
-                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Every invoice number from {min} to {max} is accounted for in your ledger.</div>
+                                                <div style={{ fontSize: '0.88rem', fontWeight: 600, color: '#10b981' }}>No gaps found in {series.length > 1 ? 'any invoice series' : 'sequence'}!</div>
+                                                <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                                                    Every invoice across {series.map(s => s.rangeLabel).join(' and ')} is accounted for in your ledger.
+                                                </div>
                                             </div>
                                         )}
                                     </div>

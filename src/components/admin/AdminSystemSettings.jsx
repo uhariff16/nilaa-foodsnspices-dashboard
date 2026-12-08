@@ -1,6 +1,47 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabaseClient';
-import { Smartphone, Check, X, Save, AlertTriangle, TrendingUp, Coins, Package, ShieldAlert, BadgeAlert } from 'lucide-react';
+import { Smartphone, Check, X, Save, AlertTriangle, TrendingUp, Coins, Package, ShieldAlert, BadgeAlert, Lock, Clock } from 'lucide-react';
+
+const PROTECTED_SYSTEM_KEYS = new Set([
+    'reconciliation_enabled',
+    'reconciliation_activation_timestamp',
+    'reconciliation_cutover_date'
+]);
+
+const DEFAULT_SETTINGS = {
+    mobile_layout_enabled: 'true',
+    alert_system_enabled: 'true', // Global toggle
+    alert_material_cost_enabled: 'true',
+    alert_material_cost_threshold: '40',
+    alert_labour_cost_enabled: 'true',
+    alert_labour_cost_threshold: '15',
+    alert_net_margin_enabled: 'true',
+    alert_net_margin_threshold: '15',
+    alert_warranty_expiry_enabled: 'true',
+    alert_partner_debt_enabled: 'true',
+    alert_partner_debt_threshold: '10000',
+    // Stock Raw overrides
+    alert_stock_ginger_raw_enabled: 'true',
+    alert_stock_ginger_raw_threshold: '100',
+    alert_stock_garlic_raw_enabled: 'true',
+    alert_stock_garlic_raw_threshold: '100',
+    // Stock Processed overrides
+    alert_stock_ginger_peeled_enabled: 'true',
+    alert_stock_ginger_peeled_threshold: '50',
+    alert_stock_garlic_peeled_enabled: 'true',
+    alert_stock_garlic_peeled_threshold: '50',
+    alert_stock_mix_paste_enabled: 'true',
+    alert_stock_mix_paste_threshold: '20',
+    alert_stock_ginger_paste_enabled: 'true',
+    alert_stock_ginger_paste_threshold: '20',
+    alert_stock_garlic_paste_enabled: 'true',
+    alert_stock_garlic_paste_threshold: '20',
+    alert_invoice_gaps_enabled: 'true',
+    financial_model_cogs_enabled: 'false',
+    rnd_module_enabled: 'false',
+    production_entry_lock_enabled: 'true',
+    production_entry_lock_days: '7'
+};
 
 const AdminSystemSettings = () => {
     const [loading, setLoading] = useState(true);
@@ -10,38 +51,7 @@ const AdminSystemSettings = () => {
     const [lockedMonths, setLockedMonths] = useState([]);
     const [lockYear, setLockYear] = useState(new Date().getFullYear());
 
-    const [settings, setSettings] = useState({
-        mobile_layout_enabled: 'true',
-        alert_system_enabled: 'true', // Global toggle
-        alert_material_cost_enabled: 'true',
-        alert_material_cost_threshold: '40',
-        alert_labour_cost_enabled: 'true',
-        alert_labour_cost_threshold: '15',
-        alert_net_margin_enabled: 'true',
-        alert_net_margin_threshold: '15',
-        alert_warranty_expiry_enabled: 'true',
-        alert_partner_debt_enabled: 'true',
-        alert_partner_debt_threshold: '10000',
-        // Stock Raw overrides
-        alert_stock_ginger_raw_enabled: 'true',
-        alert_stock_ginger_raw_threshold: '100',
-        alert_stock_garlic_raw_enabled: 'true',
-        alert_stock_garlic_raw_threshold: '100',
-        // Stock Processed overrides
-        alert_stock_ginger_peeled_enabled: 'true',
-        alert_stock_ginger_peeled_threshold: '50',
-        alert_stock_garlic_peeled_enabled: 'true',
-        alert_stock_garlic_peeled_threshold: '50',
-        alert_stock_mix_paste_enabled: 'true',
-        alert_stock_mix_paste_threshold: '20',
-        alert_stock_ginger_paste_enabled: 'true',
-        alert_stock_ginger_paste_threshold: '20',
-        alert_stock_garlic_paste_enabled: 'true',
-        alert_stock_garlic_paste_threshold: '20',
-        alert_invoice_gaps_enabled: 'true',
-        financial_model_cogs_enabled: 'false',
-        rnd_module_enabled: 'false'
-    });
+    const [settings, setSettings] = useState({ ...DEFAULT_SETTINGS });
 
     useEffect(() => {
         fetchSettings();
@@ -57,11 +67,14 @@ const AdminSystemSettings = () => {
             if (error) {
                 console.error('Error fetching settings:', error);
             } else if (data) {
-                const loaded = { ...settings };
+                const loaded = { ...DEFAULT_SETTINGS };
                 data.forEach(item => {
                     if (item.key === 'locked_months') {
                         try { setLockedMonths(JSON.parse(item.value || '[]')); } catch(e) {}
-                    } else {
+                    } else if (
+                        !PROTECTED_SYSTEM_KEYS.has(item.key) &&
+                        Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, item.key)
+                    ) {
                         loaded[item.key] = item.value;
                     }
                 });
@@ -88,11 +101,17 @@ const AdminSystemSettings = () => {
         setIsSaving(true);
         setMessage(null);
 
-        // Convert state keys into database upsert format
-        const upsertData = Object.entries(settings).map(([key, value]) => ({
-            key,
-            value: String(value)
-        }));
+        // Convert managed state keys into database upsert format (never touch server-protected keys)
+        const normalizedLockDays = String(Math.max(0, Math.min(365, parseInt(settings.production_entry_lock_days, 10) || 0)));
+        const upsertData = Object.entries({
+            ...settings,
+            production_entry_lock_days: normalizedLockDays
+        })
+            .filter(([key]) => !PROTECTED_SYSTEM_KEYS.has(key) && Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key))
+            .map(([key, value]) => ({
+                key,
+                value: String(value)
+            }));
         upsertData.push({ key: 'locked_months', value: JSON.stringify(lockedMonths) });
 
         try {
@@ -246,7 +265,7 @@ const AdminSystemSettings = () => {
                                 Financial Data Locking
                             </h3>
                             <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
-                                Lock historical months to prevent retroactive manual entries or bulk excel uploads. Perfect for freezing finalized accounting periods.
+                                Quick toggle for locked months (automatically synced with <strong>Finance → Monthly Closing</strong>). For full accounting period closing with financial snapshots, profit-payout freezing, controlled reopen reasons, and audit logs, use <strong>Finance → Monthly Closing</strong>.
                             </p>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -283,6 +302,107 @@ const AdminSystemSettings = () => {
                             );
                         })}
                     </div>
+                </div>
+
+                {/* Section: Production Daily Entry Auto-Lock */}
+                <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', marginBottom: '1.5rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1.5rem' }}>
+                        <div>
+                            <h3 style={{ fontSize: '1.1rem', fontWeight: 600, marginBottom: '0.4rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <Lock size={20} color="#f59e0b" />
+                                Production Daily Entry Locking
+                            </h3>
+                            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                                Automatically lock daily production entries (Stock In, Production Input, Finished Output) after a set number of days. Once locked, only <strong>Admins</strong> can edit, delete, or back-date entries.
+                            </p>
+                        </div>
+                        {renderToggleSwitch('production_entry_lock_enabled', settings.production_entry_lock_enabled)}
+                    </div>
+
+                    {(() => {
+                        const lockEnabled = settings.production_entry_lock_enabled === 'true';
+                        const parsedDays = Math.max(0, parseInt(settings.production_entry_lock_days, 10) || 0);
+                        const cutoff = new Date();
+                        cutoff.setHours(0, 0, 0, 0);
+                        cutoff.setDate(cutoff.getDate() - parsedDays);
+                        const cutoffLabel = cutoff.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                        const presets = [
+                            { label: '1 Day', value: '1' },
+                            { label: '3 Days', value: '3' },
+                            { label: '7 Days (1 Week)', value: '7' },
+                            { label: '14 Days', value: '14' },
+                            { label: '30 Days', value: '30' }
+                        ];
+
+                        return (
+                            <div style={{
+                                opacity: lockEnabled ? 1 : 0.45,
+                                pointerEvents: lockEnabled ? 'auto' : 'none',
+                                transition: 'opacity 0.2s',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '1rem'
+                            }}>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                        {presets.map(p => {
+                                            const active = String(settings.production_entry_lock_days) === p.value;
+                                            return (
+                                                <button
+                                                    key={p.value}
+                                                    type="button"
+                                                    onClick={() => handleChange('production_entry_lock_days', p.value)}
+                                                    style={{
+                                                        padding: '0.4rem 0.85rem',
+                                                        borderRadius: '0.5rem',
+                                                        fontSize: '0.8rem',
+                                                        fontWeight: active ? 700 : 500,
+                                                        cursor: 'pointer',
+                                                        border: active ? '1px solid #f59e0b' : '1px solid var(--glass-border)',
+                                                        background: active ? 'rgba(245, 158, 11, 0.18)' : 'rgba(255,255,255,0.03)',
+                                                        color: active ? '#fbbf24' : 'var(--text-secondary)'
+                                                    }}
+                                                >
+                                                    {p.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Clock size={16} color="#f59e0b" />
+                                        <label style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>Lock after:</label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max="365"
+                                            className="glass-input"
+                                            style={{ width: '76px', padding: '0.38rem 0.55rem', fontSize: '0.88rem', fontWeight: 700, textAlign: 'center' }}
+                                            value={settings.production_entry_lock_days}
+                                            onChange={(e) => handleChange('production_entry_lock_days', e.target.value)}
+                                        />
+                                        <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>days</span>
+                                    </div>
+                                </div>
+
+                                <div style={{
+                                    padding: '0.85rem 1rem',
+                                    borderRadius: '0.5rem',
+                                    background: 'rgba(245, 158, 11, 0.08)',
+                                    border: '1px solid rgba(245, 158, 11, 0.25)',
+                                    fontSize: '0.82rem',
+                                    color: 'var(--text-secondary)',
+                                    lineHeight: 1.5
+                                }}>
+                                    <strong style={{ color: '#fbbf24' }}>Active Rule:</strong>{' '}
+                                    {lockEnabled
+                                        ? <>Non-admin staff can add, edit, or delete manual entries dated <strong>{cutoffLabel}</strong> or newer. Entries older than <strong>{parsedDays} day{parsedDays === 1 ? '' : 's'}</strong> are automatically locked — only <strong>Admin</strong> can edit or delete them.</>
+                                        : <>Auto-lock is disabled. Authorized non-admin users can edit or delete manual entries in any unlocked month.</>
+                                    }
+                                </div>
+                            </div>
+                        );
+                    })()}
                 </div>
 
                 {/* Section 2: Alerts Config Settings */}

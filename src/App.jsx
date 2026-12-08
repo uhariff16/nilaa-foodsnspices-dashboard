@@ -10,6 +10,7 @@ import RnDDashboard from './components/rnd/RnDDashboard';
 import { supabase } from './lib/supabaseClient';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { fetchMonthlyClosingState } from './utils/monthlyClosingUtils';
 
 
 // Error Boundary Component
@@ -106,6 +107,7 @@ const DashboardLayout = () => {
     const [productionData, setProductionData] = useState({ stockIn: [], preProduction: [], postProduction: [] });
     const [purchaseData, setPurchaseData] = useState([]);
     const [supplierPayments, setSupplierPayments] = useState([]);
+    const [monthlyClosings, setMonthlyClosings] = useState({ closingsByMonth: {}, closedMonths: [], tableReady: true });
     const [loading, setLoading] = useState(true);
     const [isSyncing, setIsSyncing] = useState(false);
     const [debugError, setDebugError] = useState(null);
@@ -153,17 +155,51 @@ const DashboardLayout = () => {
         return allRows;
     };
 
+    const splitProductionLogs = (logs) => {
+        const newProdData = { stockIn: [], preProduction: [], postProduction: [] };
+        (logs || []).forEach(log => {
+            // [STAGE 3D] Filter approved soft-deleted records from operational state
+            if (log.status === 'approved_deleted' || log.is_deleted) return;
+            const entry = {
+                id: log.id,
+                date: log.date,
+                createdAt: log.created_at,
+                material: log.material,
+                weight: Number(log.weight),
+                remarks: log.remarks || '',
+                source: 'Database',
+                status: log.status || 'active',
+                isReconciliationManaged: Boolean(log.is_reconciliation_managed)
+            };
+            if (log.type === 'stock_in') newProdData.stockIn.push(entry);
+            else if (log.type === 'usage') newProdData.preProduction.push(entry);
+            else if (log.type === 'production') newProdData.postProduction.push(entry);
+        });
+        return newProdData;
+    };
+
+    const refreshProductionLogs = async () => {
+        try {
+            const allLogs = await fetchAllRows('production_logs', '*', 'date', true);
+            setProductionData(splitProductionLogs(allLogs));
+        } catch (error) {
+            console.error("Production Logs Refresh Error:", error);
+        }
+    };
+
     const loadData = async () => {
         console.log("Starting Optimized loadData (Parallel)...");
         setLoading(true);
         try {
             // Parallel fetch with individual error handling
-            const [allTxns, allLogs, allAttendance, allItemMaster] = await Promise.all([
+            const [allTxns, allLogs, allAttendance, allItemMaster, closingState] = await Promise.all([
                 fetchAllRows('transactions', '*', 'date', false).catch(e => { console.error("Txns Fetch Error:", e); return []; }),
                 fetchAllRows('production_logs', '*', 'date', true).catch(e => { console.error("Logs Fetch Error:", e); return []; }),
                 fetchAllRows('employee_attendance', '*', 'date', false).catch(e => { console.error("Attendance Fetch Error:", e); return []; }),
-                fetchAllRows('item_master', '*', null).catch(e => { console.error("ItemMaster Fetch Error:", e); return []; })
+                fetchAllRows('item_master', '*', null).catch(e => { console.error("ItemMaster Fetch Error:", e); return []; }),
+                fetchMonthlyClosingState().catch(e => { console.error("Monthly Closings Fetch Error:", e); return { closingsByMonth: {}, closedMonths: [], tableReady: false }; })
             ]);
+            setMonthlyClosings(closingState);
             const uniqueTxnsMap = new Map();
             allTxns.forEach(t => {
                 // [STAGE 3Q] Controlled Frontend Deduplication
@@ -172,6 +208,8 @@ const DashboardLayout = () => {
                 // If a record appears multiple times with the same primary key (e.g. from pagination or merging), it is deduplicated.
                 // For non-sales transactions (Expenses, Purchases, Supplier_Payments), preserve the established business key to protect procurement and settlement integrity.
                 const isSales = t.payment_mode === 'Sales' || t.payment_mode === 'Invoice Total';
+                // Exclude legacy synthetic INV-MISSING-* sales/total rows across all dashboard modules
+                if (isSales && String(t.invoice_no || '').trim().toUpperCase().startsWith('INV-MISSING-')) return;
                 let key;
                 if (isSales) {
                     key = t.id || `${t.date}-${t.invoice_no}-${Number(t.amount).toFixed(2)}-${Number(t.quantity || 0)}-${t.customer_name}-${t.item_name}`;
@@ -206,15 +244,7 @@ const DashboardLayout = () => {
 
 
             // Split Production Logs
-            const newProdData = { stockIn: [], preProduction: [], postProduction: [] };
-            allLogs.forEach(log => {
-                // [STAGE 3D] Filter approved soft-deleted records from operational state
-                if (log.status === 'approved_deleted') return;
-                const entry = { id: log.id, date: log.date, createdAt: log.created_at, material: log.material, weight: Number(log.weight), source: 'Database', status: log.status || 'active' };
-                if (log.type === 'stock_in') newProdData.stockIn.push(entry);
-                else if (log.type === 'usage') newProdData.preProduction.push(entry);
-                else if (log.type === 'production') newProdData.postProduction.push(entry);
-            });
+            const newProdData = splitProductionLogs(allLogs);
 
             // Update State (Using functional update to prevent key loss)
             setData(prev => ({
@@ -282,10 +312,12 @@ const DashboardLayout = () => {
             productionData={productionData}
             onReset={() => { }} // No-op for now as we pull from DB
             onRefresh={loadData}
+            onRefreshProduction={refreshProductionLogs}
             onAppendData={handleAppendData}
             onProductionData={handleProductionData}
             purchaseData={purchaseData}
             supplierPayments={supplierPayments}
+            monthlyClosings={monthlyClosings}
             onSync={handleSync}
             isSyncing={isSyncing}
             debugError={debugError}

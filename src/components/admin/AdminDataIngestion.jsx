@@ -6,6 +6,7 @@ import { computeFileSha256, detectDuplicateWorksheets, classifyReconciliationRec
 import { Upload, CheckCircle, AlertCircle, Database, FileText, Layers, RefreshCw, FileSpreadsheet, CloudLightning, FolderInput, File as FileIcon, PlayCircle, StopCircle, Radio, X, Users, ArrowRight } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { loadGapi, loadGis, createPicker, downloadDriveFile } from '../../utils/driveUtils';
+import { fetchMonthlyClosingState, isoDateToMonthYear } from '../../utils/monthlyClosingUtils';
 
 const AdminDataIngestion = () => {
     const [status, setStatus] = useState({ type: 'idle', message: '' });
@@ -13,8 +14,8 @@ const AdminDataIngestion = () => {
 
     React.useEffect(() => {
         const fetchLocked = async () => {
-            const { data } = await supabase.from('system_settings').select('value').eq('key', 'locked_months').maybeSingle();
-            if (data && data.value) setLockedMonths(JSON.parse(data.value));
+            const state = await fetchMonthlyClosingState();
+            setLockedMonths(state?.closedMonths || []);
         };
         fetchLocked();
     }, []);
@@ -691,7 +692,17 @@ const AdminDataIngestion = () => {
 
         // 1. Transactions
         if (hasTransactions) {
-            // Filter valid rows
+            // Filter valid rows & strictly block synthetic INV-MISSING or blank invoice_no on Sales / Invoice Total
+            const isSalesOrTotal = (mode) => {
+                const m = String(mode || '').toLowerCase();
+                return m === 'sales' || m === 'invoice total';
+            };
+            const isInvalidSalesInvoice = (inv) => {
+                const s = String(inv || '').trim().toLowerCase();
+                return !s || s === 'null' || s === 'undefined' || s.startsWith('inv-missing-');
+            };
+
+            let blockedMissingInvCount = 0;
             const formattedData = data.map(record => ({
                 date: record.parsedDate,
                 amount: record.parsedAmount,
@@ -701,9 +712,37 @@ const AdminDataIngestion = () => {
                 invoice_no: record.invoiceNo,
                 quantity: record.parsedQty || 1,
                 profit: record.parsedProfit || 0
-            })).filter(r => r.date && r.amount && r.item_name);
+            })).filter(r => {
+                if (!r.date || !r.amount || !r.item_name) return false;
+                if (isSalesOrTotal(r.payment_mode) && isInvalidSalesInvoice(r.invoice_no)) {
+                    blockedMissingInvCount++;
+                    return false;
+                }
+                return true;
+            });
+
+            if (formattedData.length === 0 && blockedMissingInvCount > 0) {
+                return {
+                    success: false,
+                    message: `Blocked ${blockedMissingInvCount} sales rows with missing invoice numbers (INV-MISSING). Upload an Invoicewise Sales Summary file instead of a Customerwise/Summary sheet.`
+                };
+            }
 
             if (formattedData.length > 0) {
+                const hitClosedMonths = Array.from(new Set(
+                    formattedData.map(d => isoDateToMonthYear(d.date)).filter(m => m && lockedMonths.includes(m))
+                ));
+                if (hitClosedMonths.length > 0) {
+                    const proceedClosed = window.confirm(
+                        `WARNING: This upload contains sales/financial rows in CLOSED month(s): ${hitClosedMonths.join(', ')}.\n\n` +
+                        `• Already-paid profit payouts remain strictly FROZEN (any difference will show as a Variance badge in Profit Hub).\n` +
+                        `• All Admin changes to closed months are recorded in the Monthly Closing Audit Log.\n\n` +
+                        `Do you want to continue uploading?`
+                    );
+                    if (!proceedClosed) {
+                        return { success: false, message: `Upload cancelled — ${hitClosedMonths.join(', ')} is Closed.` };
+                    }
+                }
                 const allDates = formattedData.map(d => d.date).sort();
                 const minDate = allDates[0];
                 const maxDate = allDates[allDates.length - 1];
@@ -720,24 +759,46 @@ const AdminDataIngestion = () => {
                     return `${d}|${a}|${i}|${cleanInv}`;
                 };
 
-                const existingTxMap = new Map();
-                existingTxns.forEach(t => existingTxMap.set(createTxSig(t), t));
+                // Track pool of existing rows per signature so repeated line items on one invoice are matched 1-to-1
+                const existingSigPool = new Map();
+                existingTxns.forEach(t => {
+                    const sig = createTxSig(t);
+                    if (!existingSigPool.has(sig)) existingSigPool.set(sig, []);
+                    existingSigPool.get(sig).push(t);
+                });
 
-                // Map by invoice_no and item_name to detect amendments on previous bills/invoices
+                // Map by invoice_no + item_name AND whole-invoice buckets to detect item swaps/replacements
                 const existingInvItemMap = new Map();
+                const existingSalesByInv = new Map();
                 existingTxns.forEach(t => {
                     const inv = String(t.invoice_no || '').trim().toLowerCase();
                     const item = String(t.item_name || '').trim().toLowerCase();
                     if (inv && inv !== 'null' && inv !== 'undefined' && !inv.startsWith('inv-missing-')) {
                         existingInvItemMap.set(`${inv}|${item}`, t);
+                        if (String(t.payment_mode || '').toLowerCase() === 'sales') {
+                            if (!existingSalesByInv.has(inv)) existingSalesByInv.set(inv, []);
+                            existingSalesByInv.get(inv).push(t);
+                        }
+                    }
+                });
+
+                // Pre-index incoming signatures per invoice so we know which existing DB lines disappeared in the revised sheet
+                const incomingSigsByInv = new Map();
+                formattedData.forEach(t => {
+                    const inv = String(t.invoice_no || '').trim().toLowerCase();
+                    if (inv && !isInvalidSalesInvoice(inv)) {
+                        if (!incomingSigsByInv.has(inv)) incomingSigsByInv.set(inv, new Set());
+                        incomingSigsByInv.get(inv).add(createTxSig(t));
                     }
                 });
 
                 const stagedAmendments = [];
+                const consumedStaleRowIds = new Set();
 
                 formattedData.forEach(t => {
                     const sig = createTxSig(t);
-                    const existing = existingTxMap.get(sig);
+                    const pool = existingSigPool.get(sig);
+                    const existing = (pool && pool.length > 0) ? pool.shift() : null;
 
                     if (existing) {
                         if (
@@ -750,7 +811,7 @@ const AdminDataIngestion = () => {
                         // Check if an existing record exists with the same invoice number and item name
                         const inv = String(t.invoice_no || '').trim().toLowerCase();
                         const item = String(t.item_name || '').trim().toLowerCase();
-                        const existingMatch = (inv && inv !== 'null' && inv !== 'undefined' && !inv.startsWith('inv-missing-'))
+                        const existingMatch = (inv && !isInvalidSalesInvoice(inv))
                             ? existingInvItemMap.get(`${inv}|${item}`)
                             : null;
 
@@ -774,6 +835,38 @@ const AdminDataIngestion = () => {
                                 status: 'pending_acknowledgment',
                                 notes: `Detected amendment: previous amount ₹${oldAmt}, revised sheet has ₹${newAmt}`
                             });
+                        } else if (
+                            String(t.payment_mode || '').toLowerCase() === 'sales' &&
+                            inv && !isInvalidSalesInvoice(inv) &&
+                            existingSalesByInv.has(inv)
+                        ) {
+                            // Whole-invoice check: did an existing line on this invoice get replaced by a different item?
+                            const incomingSigs = incomingSigsByInv.get(inv) || new Set();
+                            const staleRow = existingSalesByInv.get(inv).find(
+                                er => !consumedStaleRowIds.has(er.id) && !incomingSigs.has(createTxSig(er))
+                            );
+
+                            if (staleRow) {
+                                consumedStaleRowIds.add(staleRow.id);
+                                const oldAmt = Number(staleRow.amount || 0);
+                                const newAmt = Number(t.amount || 0);
+                                stagedAmendments.push({
+                                    transaction_id: staleRow.id,
+                                    invoice_no: t.invoice_no,
+                                    item_name: t.item_name,
+                                    transaction_type: 'Sales',
+                                    amendment_type: 'item_replaced',
+                                    field_name: 'item_replaced',
+                                    old_value: `${staleRow.item_name} (₹${oldAmt})`,
+                                    new_value: `${t.item_name} (₹${newAmt})`,
+                                    amount_delta: newAmt - oldAmt,
+                                    source_file: (watchConfig && watchConfig.folderId) ? 'Google Drive Sync' : 'Excel Upload',
+                                    status: 'pending_acknowledgment',
+                                    notes: `Invoice ${t.invoice_no} item replaced in revised sheet: "${staleRow.item_name}" (₹${oldAmt}) -> "${t.item_name}" (₹${newAmt}). Blocked automatic append to prevent double-counting.`
+                                });
+                            } else {
+                                uniqueTransactions.push(t);
+                            }
                         } else {
                             uniqueTransactions.push(t);
                         }
@@ -840,7 +933,7 @@ const AdminDataIngestion = () => {
         };
     };
 
-    const processProductionData = async (file) => {
+    const processProductionData = async (file, fileMeta = null) => {
         const data = await parseProductionFile([file]);
         if (!data.stockIn.length && !data.preProduction.length && !data.postProduction.length) {
             return { success: false, message: "No valid production logs found in file." };
@@ -867,8 +960,35 @@ const AdminDataIngestion = () => {
             return { success: false, message: "No valid rows extracted from production file." };
         }
 
-        const reportingPeriod = previewData?.reportingPeriod;
-        const worksheetScope = previewData?.worksheetScope;
+        // 1. Resolve reportingPeriod, worksheetScope, and fileHash from fileMeta or previewData
+        let reportingPeriod = fileMeta?.reportingPeriod || (previewData?.file === file ? previewData?.reportingPeriod : null);
+        let worksheetScope = fileMeta?.worksheetScope || (previewData?.file === file ? previewData?.worksheetScope : null);
+        let fileHash = fileMeta?.hash || (previewData?.file === file ? previewData?.hash : '') || '';
+
+        // 2. Fallback resolution from parsed rows (e.g. for Drive Sync or folder batches)
+        if (!reportingPeriod || !worksheetScope) {
+            const allDistinctPeriods = Array.from(new Set(allRows.map(r => normalizeReportingPeriod(r.date)).filter(Boolean))).sort();
+            const now = new Date();
+            const currentMonthPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+
+            if (allDistinctPeriods.length === 1) {
+                reportingPeriod = allDistinctPeriods[0];
+            } else if (allDistinctPeriods.length > 1) {
+                if (allDistinctPeriods.includes(currentMonthPeriod)) {
+                    reportingPeriod = currentMonthPeriod;
+                } else {
+                    reportingPeriod = allDistinctPeriods[allDistinctPeriods.length - 1];
+                }
+            }
+
+            if (reportingPeriod) {
+                const scoped = allRows.filter(r => normalizeReportingPeriod(r.date) === reportingPeriod);
+                const distinctSheets = Array.from(new Set(scoped.map(r => r.source_sheet).filter(Boolean)));
+                if (distinctSheets.length === 1) {
+                    worksheetScope = distinctSheets[0];
+                }
+            }
+        }
 
         if (!reportingPeriod || !worksheetScope) {
             return {
@@ -891,12 +1011,37 @@ const AdminDataIngestion = () => {
             return { success: false, message: "No valid rows extracted for reporting period: " + reportingPeriod };
         }
 
+        // Canonical month-year normalization for Postgres RPC contract (to_char(date, 'Mon YYYY') = p_worksheet_name)
+        let rpcWorksheet = worksheetScope;
+        if (reportingPeriod) {
+            const [yr, mo] = reportingPeriod.split('-');
+            const d = new Date(parseInt(yr, 10), parseInt(mo, 10) - 1, 1);
+            const monNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const canonicalMonYYYY = `${monNames[d.getMonth()]} ${d.getFullYear()}`;
+            if (normalizeReportingPeriod(worksheetScope) === reportingPeriod) {
+                rpcWorksheet = canonicalMonYYYY;
+            }
+        }
+
+        const hitClosedProdMonths = Array.from(new Set(
+            targetRows.map(r => isoDateToMonthYear(r.date)).filter(m => m && lockedMonths.includes(m))
+        ));
+        if (hitClosedProdMonths.length > 0) {
+            const proceedProdClosed = window.confirm(
+                `WARNING: This production reconciliation targets CLOSED month(s): ${hitClosedProdMonths.join(', ')}.\n\n` +
+                `Proceeding as Admin will be recorded in the Monthly Closing Audit Log. Continue?`
+            );
+            if (!proceedProdClosed) {
+                return { success: false, message: `Production upload cancelled — ${hitClosedProdMonths.join(', ')} is Closed.` };
+            }
+        }
+
         const { data: rpcRes, error: rpcErr } = await supabase.rpc('reconcile_production_batch', {
             p_dataset_name: 'Daily Stocks & Production',
-            p_worksheet_name: worksheetScope,
+            p_worksheet_name: rpcWorksheet,
             p_reporting_period: reportingPeriod,
             p_file_name: file.name,
-            p_file_sha256: previewData?.hash || '',
+            p_file_sha256: fileHash,
             p_is_authoritative: true,
             p_records: targetRows,
             p_decisions: decisions,
@@ -926,7 +1071,7 @@ const AdminDataIngestion = () => {
         };
     };
 
-    const validateSingleFile = async (file, type) => {
+    const validateSingleFile = async (file, type, skipHashCheck = false) => {
         const hash = await computeFileHash(file);
 
         try {
@@ -957,7 +1102,8 @@ const AdminDataIngestion = () => {
             console.error("Lightweight layout verification failed", e);
         }
 
-        if (hash && processedFileHashes.includes(hash)) {
+        const typeHash = `${type}:${hash}`;
+        if (!skipHashCheck && hash && processedFileHashes.includes(typeHash)) {
             return {
                 fileName: file.name,
                 file,
@@ -1006,6 +1152,11 @@ const AdminDataIngestion = () => {
                 if (!itemName) {
                     errors.push(`Row ${rowNum}: Particulars / Description is missing.`);
                 }
+                const parsedType = record.parsedType || 'Sales';
+                const invStr = String(record.invoiceNo || '').trim().toLowerCase();
+                if ((parsedType === 'Sales' || parsedType === 'Invoice Total') && (!invStr || invStr.startsWith('inv-missing-'))) {
+                    errors.push(`Row ${rowNum}: Missing valid Invoice Number (synthetic INV-MISSING rows are blocked).`);
+                }
 
                 return {
                     date,
@@ -1020,6 +1171,20 @@ const AdminDataIngestion = () => {
             }).filter(r => r.date && !isNaN(r.amount) && r.item_name);
 
             if (formattedData.length > 0) {
+                const hitClosedMonths = Array.from(new Set(
+                    formattedData.map(d => isoDateToMonthYear(d.date)).filter(m => m && lockedMonths.includes(m))
+                ));
+                if (hitClosedMonths.length > 0) {
+                    const proceedClosed = window.confirm(
+                        `WARNING: This upload contains sales/financial rows in CLOSED month(s): ${hitClosedMonths.join(', ')}.\n\n` +
+                        `• Already-paid profit payouts remain strictly FROZEN (any difference will show as a Variance badge in Profit Hub).\n` +
+                        `• All Admin changes to closed months are recorded in the Monthly Closing Audit Log.\n\n` +
+                        `Do you want to continue uploading?`
+                    );
+                    if (!proceedClosed) {
+                        return { success: false, message: `Upload cancelled — ${hitClosedMonths.join(', ')} is Closed.` };
+                    }
+                }
                 const allDates = formattedData.map(d => d.date).sort();
                 const minDate = allDates[0];
                 const maxDate = allDates[allDates.length - 1];
@@ -1244,13 +1409,13 @@ const AdminDataIngestion = () => {
         };
     };
 
-    const runDryRunValidation = async (file, type) => {
+    const runDryRunValidation = async (file, type, skipHashCheck = false) => {
         setLoading(true);
         setApprovedDeletions(new Set()); // Task 4: Always clear approval state when starting validation
         setStatus({ type: 'idle', message: `Running dry-run validation for ${file.name}...` });
 
         try {
-            const preview = await validateSingleFile(file, type);
+            const preview = await validateSingleFile(file, type, skipHashCheck);
             setPreviewData({
                 isFolder: false,
                 type,
@@ -1268,6 +1433,20 @@ const AdminDataIngestion = () => {
         } finally {
             setLoading(false);
         }
+    };
+
+    const handleForceReanalyze = async (file, type, hash) => {
+        const typeHash = `${type}:${hash}`;
+        setProcessedFileHashes(prev => prev.filter(h => h !== hash && h !== typeHash));
+        try {
+            const currentSaved = localStorage.getItem('processedFileHashes');
+            if (currentSaved) {
+                const parsed = JSON.parse(currentSaved);
+                localStorage.setItem('processedFileHashes', JSON.stringify(parsed.filter(h => h !== hash && h !== typeHash)));
+            }
+        } catch (e) { /* ignore */ }
+
+        await runDryRunValidation(file, type, true);
     };
 
 
@@ -1335,9 +1514,13 @@ const AdminDataIngestion = () => {
                             if (!result.success) throw new Error(result.message);
                             newRecordsCount += result.newTxns + result.updatedTxns;
                         } else if (type === 'production') {
-                            result = await processProductionData(fileMeta.file);
+                            result = await processProductionData(fileMeta.file, fileMeta);
                             if (!result.success && !result.totalNew) {
-                                if (result.message.includes('No valid')) throw new Error(result.message);
+                                if (result.message.includes('No valid') || result.message.includes('aborted') || result.message.includes('blocked')) {
+                                    throw new Error(result.message);
+                                }
+                            } else if (!result.success) {
+                                throw new Error(result.message || 'Production reconciliation rejected.');
                             } else {
                                 newRecordsCount += result.totalNew || 0;
                             }
@@ -1397,16 +1580,20 @@ const AdminDataIngestion = () => {
                     });
                     setSalesFile(null);
                 } else if (type === 'production') {
-                    result = await processProductionData(file);
+                    result = await processProductionData(file, previewData);
                     if (!result.success && !result.totalNew) {
-                        if (result.message.includes('No valid')) throw new Error(result.message);
+                        if (result.message.includes('No valid') || result.message.includes('aborted') || result.message.includes('blocked')) {
+                            throw new Error(result.message);
+                        }
                         setStatus({ type: 'success', message: "All records already exist." });
                         addSyncLog({
                             fileName: file.name,
                             fileId: 'Manual Upload (Prod)',
                             status: 'warning',
-                            message: 'All records already exist in database (no new inserts).'
+                            message: result.message || 'All records already exist in database (no new inserts).'
                         });
+                    } else if (!result.success) {
+                        throw new Error(result.message || 'Production reconciliation rejected.');
                     } else {
                         setStatus({ type: 'success', message: result.message });
                         addSyncLog({
@@ -1420,7 +1607,8 @@ const AdminDataIngestion = () => {
                 }
 
                 if (hash) {
-                    setProcessedFileHashes(prev => [...prev, hash]);
+                    const typeHash = `${type}:${hash}`;
+                    setProcessedFileHashes(prev => [...prev.filter(h => h !== hash && h !== typeHash), typeHash]);
                 }
 
                 setPreviewData(null);
@@ -1656,8 +1844,24 @@ const AdminDataIngestion = () => {
                     )}
 
                     {!previewData.isFolder && previewData.isDuplicateFile && (
-                        <div style={{ background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '0.5rem', padding: '1rem', marginBottom: '1.5rem', color: '#f87171', fontSize: '0.875rem' }}>
-                            {previewData.errors[0]}
+                        <div style={{ background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '0.5rem', padding: '1rem', marginBottom: '1.5rem', color: '#f87171', fontSize: '0.875rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                            <div style={{ flex: 1, minWidth: '240px' }}>{previewData.errors[0]}</div>
+                            <button
+                                type="button"
+                                onClick={() => handleForceReanalyze(previewData.file, previewData.type, previewData.hash)}
+                                style={{
+                                    background: 'rgba(239, 68, 68, 0.25)',
+                                    border: '1px solid #f87171',
+                                    color: '#fca5a5',
+                                    padding: '0.45rem 1rem',
+                                    borderRadius: '0.375rem',
+                                    fontSize: '0.8rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                Force Re-analyze & Ingest
+                            </button>
                         </div>
                     )}
 
@@ -2155,6 +2359,8 @@ const AdminDataIngestion = () => {
                                     if(confirm("Are you sure you want to clear the sync history log?")) {
                                         setSyncLogs([]);
                                         localStorage.removeItem('driveSyncLogs');
+                                        setProcessedFileHashes([]);
+                                        localStorage.removeItem('processedFileHashes');
                                     }
                                 }}
                                 style={{

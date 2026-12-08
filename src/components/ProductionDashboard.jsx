@@ -1,8 +1,20 @@
 
-import React, { useMemo, useState, useEffect } from 'react';
-import { Package, Factory, TrendingUp, AlertCircle, Settings, Clock, Zap, PlusCircle, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
+import {
+    Package, Factory, TrendingUp, AlertCircle, Settings, Clock, Zap,
+    PlusCircle, ArrowDownCircle, ArrowUpCircle, Plus, Edit2, Trash2,
+    Check, X, Lock, CheckCircle, Calendar
+} from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
+import { fetchMonthlyClosingState } from '../utils/monthlyClosingUtils';
 import ReconciliationDiscrepancyBanner from './ReconciliationDiscrepancyBanner';
+import DailyProductionEntryModal, {
+    SECTION_CONFIG,
+    buildMaterialOptions,
+    getLocalISODate,
+    getMonthYearLabel,
+    isEntryAgeLocked
+} from './DailyProductionEntryModal';
 
 // Images (Relative paths assuming they are in the public/assets or accessible)
 // Since we generated them, we'll assume they are served. If not, we fall back to icons.
@@ -398,7 +410,604 @@ const PhysicalCountModal = ({ isOpen, onClose, onSave, isAdmin }) => {
     );
 };
 
-const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin }) => {
+// Standalone Log Table with Inline Quick-Add, Edit & Delete
+const ProductionLogTable = ({
+    title,
+    typeKey,
+    count,
+    color,
+    items,
+    materialOptions = [],
+    defaultMaterial = '',
+    canAdd = false,
+    canEdit = false,
+    canDelete = false,
+    isAdmin = false,
+    lockedMonths = [],
+    entryLockConfig = { enabled: true, days: 7 },
+    onMutated,
+    onNotify
+}) => {
+    const [showQuickAdd, setShowQuickAdd] = useState(false);
+    const [quickDate, setQuickDate] = useState(() => getLocalISODate());
+    const [quickMaterial, setQuickMaterial] = useState(defaultMaterial || materialOptions[0] || '');
+    const [quickCustomMat, setQuickCustomMat] = useState('');
+    const [quickIsCustom, setQuickIsCustom] = useState(false);
+    const [quickWeight, setQuickWeight] = useState('');
+    const [isAdding, setIsAdding] = useState(false);
+
+    const [editingId, setEditingId] = useState(null);
+    const [editDate, setEditDate] = useState('');
+    const [editMaterial, setEditMaterial] = useState('');
+    const [editWeight, setEditWeight] = useState('');
+    const [isUpdating, setIsUpdating] = useState(false);
+    const [deletingId, setDeletingId] = useState(null);
+
+    const quickWeightRef = useRef(null);
+
+    const formatDateFull = (isoString) => {
+        if (!isoString) return '';
+        const parts = isoString.split('-');
+        if (parts.length !== 3) return isoString;
+        return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    };
+
+    const isMonthLocked = (isoDate) => {
+        const label = getMonthYearLabel(isoDate);
+        return Boolean(label && lockedMonths.includes(label));
+    };
+
+    const isMonthLockedForUser = (isoDate) => {
+        return !isAdmin && isMonthLocked(isoDate);
+    };
+
+    const isAgeLockedForUser = (isoDate) => {
+        return !isAdmin && isEntryAgeLocked(isoDate, entryLockConfig);
+    };
+
+    const getLockReason = (isoDate) => {
+        if (isMonthLockedForUser(isoDate)) {
+            return `${getMonthYearLabel(isoDate)} is CLOSED & FROZEN. Only Admin can modify entries in a closed month.`;
+        }
+        if (isAgeLockedForUser(isoDate)) {
+            const d = entryLockConfig?.days ?? 7;
+            return `Entries older than ${d} day${d === 1 ? '' : 's'} are locked. Only Admin can add, edit, or delete them.`;
+        }
+        return null;
+    };
+
+    const handleToggleQuickAdd = () => {
+        setShowQuickAdd(prev => {
+            const next = !prev;
+            if (next) {
+                setQuickDate(getLocalISODate());
+                setQuickWeight('');
+                setTimeout(() => quickWeightRef.current?.focus(), 0);
+            }
+            return next;
+        });
+    };
+
+    const handleQuickAddSubmit = async (e) => {
+        e.preventDefault();
+        const lockReason = getLockReason(quickDate);
+        if (lockReason) {
+            onNotify?.('error', lockReason);
+            return;
+        }
+
+        const mat = (quickIsCustom ? quickCustomMat : quickMaterial).trim();
+        const wt = parseFloat(quickWeight);
+        if (!mat) {
+            onNotify?.('error', 'Please select or enter a material name.');
+            return;
+        }
+        if (!quickWeight || isNaN(wt) || wt <= 0) {
+            onNotify?.('error', 'Please enter a valid weight greater than 0 kg.');
+            return;
+        }
+        if (isAdmin && isMonthLocked(quickDate)) {
+            const mLabel = getMonthYearLabel(quickDate);
+            if (!window.confirm(`${mLabel} is CLOSED & FROZEN.\n\nAdding this production entry as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
+        }
+
+        setIsAdding(true);
+        try {
+            const { error } = await supabase
+                .from('production_logs')
+                .insert([{
+                    date: quickDate,
+                    type: typeKey,
+                    material: mat,
+                    weight: Number(wt.toFixed(2)),
+                    remarks: 'Manual Daily Entry'
+                }]);
+
+            if (error) throw error;
+
+            setQuickWeight('');
+            if (quickIsCustom) {
+                setQuickCustomMat('');
+                setQuickIsCustom(false);
+                setQuickMaterial(mat);
+            }
+            await onMutated?.({ action: 'add', count: 1, date: quickDate, material: mat, weight: wt });
+            setTimeout(() => quickWeightRef.current?.focus(), 0);
+        } catch (err) {
+            console.error('Quick add failed:', err);
+            onNotify?.('error', `Failed to save entry: ${err.message}`);
+        } finally {
+            setIsAdding(false);
+        }
+    };
+
+    const startEdit = (item) => {
+        setEditingId(item.id);
+        setEditDate(item.date);
+        setEditMaterial(item.material);
+        setEditWeight(String(item.weight));
+    };
+
+    const cancelEdit = () => {
+        setEditingId(null);
+        setEditDate('');
+        setEditMaterial('');
+        setEditWeight('');
+    };
+
+    const handleSaveEdit = async (item) => {
+        const origLock = getLockReason(item.date);
+        const newLock = getLockReason(editDate);
+        if (origLock || newLock) {
+            onNotify?.('error', origLock || newLock);
+            return;
+        }
+        const wt = parseFloat(editWeight);
+        const mat = String(editMaterial || '').trim();
+        if (!editDate || !mat || isNaN(wt) || wt <= 0) {
+            onNotify?.('error', 'Please provide a valid date, material, and positive weight.');
+            return;
+        }
+        if (isAdmin && (isMonthLocked(item.date) || isMonthLocked(editDate))) {
+            const mLabel = getMonthYearLabel(isMonthLocked(item.date) ? item.date : editDate);
+            if (!window.confirm(`${mLabel} is CLOSED & FROZEN.\n\nEditing this production entry as Admin will be recorded in the Monthly Closing Audit Log. Continue?`)) {
+                return;
+            }
+        }
+
+        setIsUpdating(true);
+        try {
+            const { error } = await supabase
+                .from('production_logs')
+                .update({
+                    date: editDate,
+                    material: mat,
+                    weight: Number(wt.toFixed(2))
+                })
+                .eq('id', item.id);
+
+            if (error) throw error;
+
+            cancelEdit();
+            await onMutated?.({ action: 'edit', date: editDate, material: mat, weight: wt });
+        } catch (err) {
+            console.error('Inline edit failed:', err);
+            onNotify?.('error', `Failed to update record: ${err.message}`);
+        } finally {
+            setIsUpdating(false);
+        }
+    };
+
+    const handleDelete = async (item) => {
+        const lockReason = getLockReason(item.date);
+        if (lockReason) {
+            onNotify?.('error', lockReason);
+            return;
+        }
+        const closedWarn = (isAdmin && isMonthLocked(item.date))
+            ? `\n\nWARNING: ${getMonthYearLabel(item.date)} is CLOSED & FROZEN. This Admin deletion will be recorded in the Monthly Closing Audit Log.`
+            : '';
+        if (!window.confirm(`Delete ${Number(item.weight).toFixed(1)} kg of "${item.material}" on ${formatDateFull(item.date)}?${closedWarn}`)) {
+            return;
+        }
+
+        setDeletingId(item.id);
+        try {
+            const { error } = await supabase
+                .from('production_logs')
+                .delete()
+                .eq('id', item.id);
+
+            if (error) throw error;
+
+            await onMutated?.({ action: 'delete', date: item.date, material: item.material, weight: item.weight });
+        } catch (err) {
+            console.error('Inline delete failed:', err);
+            onNotify?.('error', `Failed to delete record: ${err.message}`);
+        } finally {
+            setDeletingId(null);
+        }
+    };
+
+    const showActionsCol = canEdit || canDelete;
+    const gridCols = showActionsCol ? '86px 1fr 62px 50px' : '90px 1fr 70px';
+
+    return (
+        <div style={{
+            background: 'var(--glass-highlight)',
+            border: '1px solid var(--glass-border)',
+            borderRadius: '1rem',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            height: '100%',
+            minHeight: '400px'
+        }}>
+            {/* Table Header */}
+            <div style={{
+                padding: '0.9rem 1rem',
+                background: 'var(--glass-highlight)',
+                borderBottom: '1px solid var(--glass-border)',
+                fontWeight: 600,
+                color: color,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.5rem'
+            }}>
+                <span>{title}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <span style={{ fontSize: '0.75rem', background: 'var(--glass-border)', padding: '0.12rem 0.5rem', borderRadius: '0.25rem', color: 'var(--text-primary)' }}>
+                        {count} Records
+                    </span>
+                    {canAdd && (
+                        <button
+                            type="button"
+                            onClick={handleToggleQuickAdd}
+                            title={`Quick add entry to ${title}`}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.2rem',
+                                padding: '0.2rem 0.55rem',
+                                borderRadius: '0.35rem',
+                                border: `1px solid ${color}`,
+                                background: showQuickAdd ? color : 'transparent',
+                                color: showQuickAdd ? '#0f172a' : color,
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                transition: 'all 0.15s ease'
+                            }}
+                        >
+                            {showQuickAdd ? <X size={12} /> : <Plus size={12} />}
+                            {showQuickAdd ? 'Close' : 'Add'}
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            {/* Inline Quick-Add Strip */}
+            {canAdd && showQuickAdd && (
+                <form
+                    onSubmit={handleQuickAddSubmit}
+                    style={{
+                        padding: '0.65rem 0.75rem',
+                        background: 'rgba(15, 23, 42, 0.7)',
+                        borderBottom: `1px solid ${color}`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.45rem'
+                    }}
+                >
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem' }}>
+                        <input
+                            type="date"
+                            value={quickDate}
+                            onChange={(e) => setQuickDate(e.target.value)}
+                            required
+                            style={{
+                                width: '100%',
+                                padding: '0.35rem 0.45rem',
+                                borderRadius: '0.35rem',
+                                background: 'var(--bg-primary, #020617)',
+                                border: (isMonthLockedForUser(quickDate) || isAgeLockedForUser(quickDate)) ? '1px solid #ef4444' : (isMonthLocked(quickDate) ? '1px solid #f59e0b' : '1px solid var(--glass-border)'),
+                                color: 'var(--text-primary)',
+                                fontSize: '0.75rem',
+                                fontFamily: 'monospace'
+                            }}
+                        />
+                        <select
+                            value={quickIsCustom ? '__CUSTOM__' : quickMaterial}
+                            onChange={(e) => {
+                                if (e.target.value === '__CUSTOM__') {
+                                    setQuickIsCustom(true);
+                                    setQuickCustomMat('');
+                                } else {
+                                    setQuickIsCustom(false);
+                                    setQuickMaterial(e.target.value);
+                                    setTimeout(() => quickWeightRef.current?.focus(), 0);
+                                }
+                            }}
+                            style={{
+                                width: '100%',
+                                padding: '0.35rem 0.45rem',
+                                borderRadius: '0.35rem',
+                                background: 'var(--bg-primary, #020617)',
+                                border: '1px solid var(--glass-border)',
+                                color: 'var(--text-primary)',
+                                fontSize: '0.75rem'
+                            }}
+                        >
+                            {materialOptions.map(m => (
+                                <option key={m} value={m} style={{ background: '#1e293b', color: '#f8fafc' }}>{m}</option>
+                            ))}
+                            <option value="__CUSTOM__" style={{ background: '#1e293b', color: '#fbbf24' }}>+ Custom...</option>
+                        </select>
+                    </div>
+                    {quickIsCustom && (
+                        <input
+                            type="text"
+                            placeholder="Custom material name..."
+                            value={quickCustomMat}
+                            onChange={(e) => setQuickCustomMat(e.target.value)}
+                            required
+                            style={{
+                                width: '100%',
+                                padding: '0.35rem 0.5rem',
+                                borderRadius: '0.35rem',
+                                background: 'var(--bg-primary, #020617)',
+                                border: `1px solid ${color}`,
+                                color: 'var(--text-primary)',
+                                fontSize: '0.75rem'
+                            }}
+                        />
+                    )}
+                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <input
+                            ref={quickWeightRef}
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            inputMode="decimal"
+                            placeholder="Weight (Kgs)"
+                            value={quickWeight}
+                            onChange={(e) => setQuickWeight(e.target.value)}
+                            required
+                            style={{
+                                flex: 1,
+                                padding: '0.38rem 0.55rem',
+                                borderRadius: '0.35rem',
+                                background: 'var(--bg-primary, #020617)',
+                                border: '1px solid var(--glass-border)',
+                                color: 'var(--text-primary)',
+                                fontSize: '0.82rem',
+                                fontWeight: 600,
+                                fontFamily: 'monospace'
+                            }}
+                        />
+                        <button
+                            type="submit"
+                            disabled={isAdding || isMonthLockedForUser(quickDate) || isAgeLockedForUser(quickDate)}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.25rem',
+                                padding: '0 0.75rem',
+                                borderRadius: '0.35rem',
+                                background: color,
+                                color: '#0f172a',
+                                border: 'none',
+                                fontWeight: 700,
+                                fontSize: '0.76rem',
+                                cursor: (isAdding || isMonthLockedForUser(quickDate) || isAgeLockedForUser(quickDate)) ? 'not-allowed' : 'pointer',
+                                opacity: (isAdding || isMonthLockedForUser(quickDate) || isAgeLockedForUser(quickDate)) ? 0.5 : 1
+                            }}
+                        >
+                            <Check size={14} /> {isAdding ? '...' : 'Save'}
+                        </button>
+                    </div>
+                </form>
+            )}
+
+            {/* Column Headers */}
+            <div style={{
+                display: 'grid', gridTemplateColumns: gridCols, gap: '0.4rem', padding: '0.5rem 0.75rem',
+                borderBottom: '1px solid var(--glass-border)',
+                fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase'
+            }}>
+                <div>Date</div>
+                <div>Material</div>
+                <div style={{ textAlign: 'right' }}>Kgs</div>
+                {showActionsCol && <div style={{ textAlign: 'right' }}>Act</div>}
+            </div>
+
+            {/* Rows */}
+            <div style={{ overflowY: 'auto', flex: 1, paddingBottom: '0.5rem' }} className="custom-scrollbar">
+                {items.length === 0 ? (
+                    <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.8rem', opacity: 0.7 }}>
+                        No records for this period.
+                    </div>
+                ) : items.map((item, i) => {
+                    const matUpper = String(item.material).trim().toUpperCase();
+                    const isHighlightOS = matUpper.startsWith('OS') || matUpper.includes('OPENING') || matUpper.includes('B/F');
+                    const rowColor = isHighlightOS ? '#f59e0b' : '#e5e7eb';
+                    const weightColor = isHighlightOS ? '#f59e0b' : color;
+                    const rowLocked = isMonthLocked(item.date);
+                    const rowAgeLocked = isEntryAgeLocked(item.date, entryLockConfig);
+                    const isManaged = Boolean(item.isReconciliationManaged);
+                    const isRowLockedForUser = isManaged || !item.id || (!isAdmin && (rowLocked || rowAgeLocked));
+                    const isEditingThis = editingId !== null && item.id && editingId === item.id;
+
+                    if (isEditingThis) {
+                        return (
+                            <div
+                                key={item.id || i}
+                                style={{
+                                    padding: '0.55rem 0.65rem',
+                                    borderBottom: `1px solid ${color}`,
+                                    background: 'rgba(15, 23, 42, 0.85)',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '0.4rem'
+                                }}
+                            >
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.35rem' }}>
+                                    <input
+                                        type="date"
+                                        value={editDate}
+                                        onChange={(e) => setEditDate(e.target.value)}
+                                        style={{
+                                            width: '100%', padding: '0.3rem 0.4rem', borderRadius: '0.3rem',
+                                            background: 'var(--bg-primary, #020617)', border: '1px solid var(--glass-border)',
+                                            color: 'var(--text-primary)', fontSize: '0.74rem', fontFamily: 'monospace'
+                                        }}
+                                    />
+                                    <input
+                                        type="text"
+                                        list={`mat-list-${typeKey}`}
+                                        value={editMaterial}
+                                        onChange={(e) => setEditMaterial(e.target.value)}
+                                        style={{
+                                            width: '100%', padding: '0.3rem 0.4rem', borderRadius: '0.3rem',
+                                            background: 'var(--bg-primary, #020617)', border: '1px solid var(--glass-border)',
+                                            color: 'var(--text-primary)', fontSize: '0.74rem'
+                                        }}
+                                    />
+                                    <datalist id={`mat-list-${typeKey}`}>
+                                        {materialOptions.map(m => <option key={m} value={m} />)}
+                                    </datalist>
+                                </div>
+                                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        value={editWeight}
+                                        onChange={(e) => setEditWeight(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                handleSaveEdit(item);
+                                            } else if (e.key === 'Escape') {
+                                                cancelEdit();
+                                            }
+                                        }}
+                                        style={{
+                                            flex: 1, padding: '0.3rem 0.45rem', borderRadius: '0.3rem',
+                                            background: 'var(--bg-primary, #020617)', border: `1px solid ${color}`,
+                                            color: 'var(--text-primary)', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'monospace'
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={isUpdating}
+                                        onClick={() => handleSaveEdit(item)}
+                                        title="Save changes"
+                                        style={{
+                                            padding: '0.32rem 0.55rem', borderRadius: '0.3rem', border: 'none',
+                                            background: '#10b981', color: '#0f172a', fontWeight: 700,
+                                            cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.72rem'
+                                        }}
+                                    >
+                                        <Check size={13} /> Save
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isUpdating}
+                                        onClick={cancelEdit}
+                                        title="Cancel"
+                                        style={{
+                                            padding: '0.32rem 0.45rem', borderRadius: '0.3rem',
+                                            border: '1px solid var(--glass-border)', background: 'transparent',
+                                            color: 'var(--text-secondary)', cursor: 'pointer', display: 'flex', alignItems: 'center'
+                                        }}
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                    }
+
+                    return (
+                        <div key={item.id || i} style={{
+                            display: 'grid', gridTemplateColumns: gridCols, gap: '0.4rem', padding: '0.48rem 0.75rem',
+                            borderBottom: '1px solid var(--glass-border)',
+                            fontSize: '0.84rem',
+                            alignItems: 'center'
+                        }}>
+                            <div style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>{formatDateFull(item.date)}</div>
+                            <div style={{ color: rowColor, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.remarks ? `${item.material} — ${item.remarks}` : item.material}>
+                                {item.material}
+                            </div>
+                            <div style={{ textAlign: 'right', color: weightColor, fontWeight: 500 }}>
+                                {Number(item.weight).toFixed(1)}
+                            </div>
+                            {showActionsCol && (
+                                <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '0.25rem' }}>
+                                    {isRowLockedForUser ? (
+                                        <span
+                                            title={
+                                                isManaged
+                                                    ? 'Managed via Excel Reconciliation (locked from direct edit)'
+                                                    : rowLocked
+                                                        ? 'Month is locked in System Settings'
+                                                        : (!isAdmin && rowAgeLocked)
+                                                            ? `Locked after ${entryLockConfig?.days ?? 7} day${(entryLockConfig?.days ?? 7) === 1 ? '' : 's'} — Only Admin can edit or delete`
+                                                            : 'Read-only record'
+                                            }
+                                            style={{ color: (!isAdmin && rowAgeLocked) ? '#f59e0b' : 'var(--text-secondary)', opacity: (!isAdmin && rowAgeLocked) ? 0.85 : 0.45, display: 'flex', alignItems: 'center', padding: '0.15rem' }}
+                                        >
+                                            <Lock size={12} />
+                                        </span>
+                                    ) : (
+                                        <>
+                                            {canEdit && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => startEdit(item)}
+                                                    title={isAdmin && rowAgeLocked ? `Locked for staff (>${entryLockConfig?.days ?? 7}d) — Admin can edit` : 'Edit record'}
+                                                    style={{
+                                                        background: 'transparent', border: 'none',
+                                                        color: isAdmin && rowAgeLocked ? '#fbbf24' : '#94a3b8',
+                                                        cursor: 'pointer', padding: '0.15rem', display: 'flex', alignItems: 'center'
+                                                    }}
+                                                >
+                                                    <Edit2 size={13} />
+                                                </button>
+                                            )}
+                                            {canDelete && (
+                                                <button
+                                                    type="button"
+                                                    disabled={deletingId === item.id}
+                                                    onClick={() => handleDelete(item)}
+                                                    title={isAdmin && rowAgeLocked ? `Locked for staff (>${entryLockConfig?.days ?? 7}d) — Admin can delete` : 'Delete record'}
+                                                    style={{
+                                                        background: 'transparent', border: 'none', color: '#f87171',
+                                                        cursor: deletingId === item.id ? 'wait' : 'pointer',
+                                                        padding: '0.15rem', display: 'flex', alignItems: 'center',
+                                                        opacity: deletingId === item.id ? 0.4 : 0.85
+                                                    }}
+                                                >
+                                                    <Trash2 size={13} />
+                                                </button>
+                                            )}
+                                        </>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+};
+
+const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, role, onRefreshProduction, closedMonths: propClosedMonths = null }) => {
     const [isMobile, setIsMobile] = useState(window.innerWidth < 1024);
 
     useEffect(() => {
@@ -409,11 +1018,106 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin }
 
 
     const [showSettings, setShowSettings] = useState(false);
+    const [showDailyEntry, setShowDailyEntry] = useState(false);
+    const [lockedMonths, setLockedMonths] = useState([]);
+    const [entryLockConfig, setEntryLockConfig] = useState({ enabled: true, days: 7 });
+    const [toast, setToast] = useState(null);
+    const toastTimerRef = useRef(null);
     const [adjustments, setAdjustments] = useState([]);
     const [wastageSettings, setWastageSettings] = useState(() => {
         const saved = localStorage.getItem('productionWastageSettings');
         return saved ? JSON.parse(saved) : { ginger: 10, garlic: 3 };
     });
+
+    // Role capabilities: authorized roles can add/edit/delete within the configured lock window;
+    // once past the lock window, ONLY Admin can edit or delete.
+    const isAdminUser = Boolean(isAdmin || role === 'admin');
+    const canAddEntry = Boolean(isAdminUser || role === 'financial_controller' || role === 'data_entry');
+    const canEditEntry = canAddEntry;
+    const canDeleteEntry = canAddEntry;
+
+    const showToast = (type, message) => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        setToast({ type, message });
+        toastTimerRef.current = setTimeout(() => setToast(null), 5500);
+    };
+
+    useEffect(() => {
+        return () => {
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        };
+    }, []);
+
+    // Fetch Locked Months (merged from monthly_closings + system_settings) & Production Entry Auto-Lock config
+    useEffect(() => {
+        const fetchLockSettings = async () => {
+            try {
+                const [settingsRes, closingState] = await Promise.all([
+                    supabase
+                        .from('system_settings')
+                        .select('key, value')
+                        .in('key', ['locked_months', 'production_entry_lock_enabled', 'production_entry_lock_days']),
+                    fetchMonthlyClosingState()
+                ]);
+
+                const settingsRows = settingsRes?.data;
+                const mergedClosed = new Set(closingState?.closedMonths || []);
+                if (Array.isArray(propClosedMonths)) {
+                    propClosedMonths.forEach(m => mergedClosed.add(m));
+                }
+
+                if (Array.isArray(settingsRows)) {
+                    let enabled = true;
+                    let days = 7;
+                    settingsRows.forEach(row => {
+                        if (row.key === 'production_entry_lock_enabled') {
+                            enabled = row.value !== 'false';
+                        } else if (row.key === 'production_entry_lock_days') {
+                            const parsedDays = parseInt(row.value, 10);
+                            if (!isNaN(parsedDays) && parsedDays >= 0) days = parsedDays;
+                        }
+                    });
+                    setEntryLockConfig({ enabled, days });
+                }
+                setLockedMonths(Array.from(mergedClosed));
+            } catch (err) {
+                console.error('Error fetching production lock settings:', err);
+            }
+        };
+        fetchLockSettings();
+    }, [propClosedMonths]);
+
+    // Material dropdown options merged with existing historical entries
+    const materialOptionsMap = useMemo(() => {
+        const map = {};
+        SECTION_CONFIG.forEach(cfg => {
+            map[cfg.key] = buildMaterialOptions(cfg, data[cfg.dataKey]);
+        });
+        return map;
+    }, [data]);
+
+    const handleProductionMutated = async ({ action = 'add', count = 1, date, material, weight } = {}) => {
+        if (onRefreshProduction) {
+            await onRefreshProduction();
+        }
+        const entryMonth = getMonthYearLabel(date);
+        const isOutsideSelectedMonth = selectedMonth && selectedMonth !== 'Overall' && entryMonth && entryMonth !== selectedMonth;
+        const formattedDate = date ? date.split('-').reverse().join('-') : '';
+
+        if (action === 'add') {
+            const baseMsg = count > 1
+                ? `Saved ${count} production entries for ${formattedDate}.`
+                : `Added ${Number(weight).toFixed(1)} kg ${material} for ${formattedDate}.`;
+            const hint = isOutsideSelectedMonth
+                ? ` Switch month filter to ${entryMonth} to view in tables.`
+                : '';
+            showToast('success', baseMsg + hint);
+        } else if (action === 'edit') {
+            showToast('success', `Updated record (${material} — ${Number(weight).toFixed(1)} kg).`);
+        } else if (action === 'delete') {
+            showToast('success', `Deleted record (${material} — ${Number(weight).toFixed(1)} kg).`);
+        }
+    };
 
     // Fetch Manual Adjustments from DB
     const fetchAdjustments = async () => {
@@ -813,73 +1517,6 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin }
         return `${dd}-${mm}-${yyyy}`;
     };
 
-    // Helper Table Component
-    const DataTable = ({ title, count, color, items }) => (
-        <div style={{
-            background: 'var(--glass-highlight)',
-            border: '1px solid var(--glass-border)',
-            borderRadius: '1rem',
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            height: '100%',
-            minHeight: '400px'
-        }}>
-            <div style={{
-                padding: '1rem',
-                background: 'var(--glass-highlight)',
-                borderBottom: '1px solid var(--glass-border)',
-                fontWeight: 600,
-                color: color,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between'
-            }}>
-                <span>{title}</span>
-                <span style={{ fontSize: '0.75rem', background: 'var(--glass-border)', padding: '0.1rem 0.5rem', borderRadius: '0.25rem', color: 'var(--text-primary)' }}>
-                    {count} Records
-                </span>
-            </div>
-
-            <div style={{
-                display: 'grid', gridTemplateColumns: '90px 1fr 70px', gap: '0.5rem', padding: '0.5rem 0.75rem',
-                borderBottom: '1px solid var(--glass-border)',
-                fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase'
-            }}>
-                <div>Date</div>
-                <div>Material</div>
-                <div style={{ textAlign: 'right' }}>Kgs</div>
-            </div>
-
-            <div style={{ overflowY: 'auto', flex: 1, paddingBottom: '0.5rem' }} className="custom-scrollbar">
-                {items.map((item, i) => {
-                    // Use loose check for styling so "OS - Paste" gets highlighted even if excluded from calculation
-                    const matUpper = String(item.material).trim().toUpperCase();
-                    const isHighlightOS = matUpper.startsWith('OS') || matUpper.includes('OPENING') || matUpper.includes('B/F');
-
-                    const rowColor = isHighlightOS ? '#f59e0b' : '#e5e7eb'; // Highlight OS (Dark Yellow)
-                    const weightColor = isHighlightOS ? '#f59e0b' : color;
-
-                    return (
-                        <div key={i} style={{
-                            display: 'grid', gridTemplateColumns: '90px 1fr 70px', gap: '0.5rem', padding: '0.5rem 0.75rem',
-                            borderBottom: '1px solid var(--glass-border)',
-                            fontSize: '0.875rem'
-                        }}>
-                            <div style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>{formatDateFull(item.date)}</div>
-                            <div style={{ color: rowColor, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.material}>
-                                {item.material}
-                            </div>
-                            <div style={{ textAlign: 'right', color: weightColor, fontWeight: 500 }}>
-                                {item.weight.toFixed(1)}
-                            </div>
-                        </div>
-                    );
-                })}
-            </div>
-        </div>
-    );
-
 
 
     // Real-time stats for Today, Yesterday, and Weekly (Last 7 Days)
@@ -956,39 +1593,145 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin }
         return Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
     }, [preProd]);
 
-    if (stockIn.length === 0 && postProd.length === 0) {
+    const renderToast = () => toast && (
+        <div
+            className="animate-fade-in"
+            style={{
+                marginBottom: '1rem',
+                padding: '0.75rem 1rem',
+                borderRadius: '0.75rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                border: toast.type === 'error' ? '1px solid rgba(239, 68, 68, 0.4)' : '1px solid rgba(16, 185, 129, 0.4)',
+                background: toast.type === 'error' ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.14)',
+                color: toast.type === 'error' ? '#fca5a5' : '#6ee7b7',
+                fontSize: '0.85rem',
+                fontWeight: 600
+            }}
+        >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                {toast.type === 'error' ? <AlertCircle size={18} /> : <CheckCircle size={18} />}
+                <span>{toast.message}</span>
+            </div>
+            <button
+                type="button"
+                onClick={() => setToast(null)}
+                style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+            >
+                <X size={16} />
+            </button>
+        </div>
+    );
+
+    const renderActionBar = () => (canAddEntry || isAdmin) && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem' }}>
+            {canAddEntry && entryLockConfig.enabled && (
+                <div
+                    title={`Manual entries older than ${entryLockConfig.days} day${entryLockConfig.days === 1 ? '' : 's'} lock automatically — only Admin can edit or delete them. Configurable in Admin Console → System Settings.`}
+                    style={{
+                        display: 'flex', alignItems: 'center', gap: '0.4rem',
+                        padding: '0.45rem 0.85rem', borderRadius: '0.75rem',
+                        background: 'rgba(245, 158, 11, 0.1)',
+                        border: '1px solid rgba(245, 158, 11, 0.28)',
+                        color: '#fbbf24', fontSize: '0.78rem', fontWeight: 600
+                    }}
+                >
+                    <Lock size={14} />
+                    <span>Auto-Lock: {entryLockConfig.days}d{isAdminUser ? ' (Admin Override)' : ''}</span>
+                </div>
+            )}
+            {canAddEntry && (
+                <button
+                    type="button"
+                    onClick={() => setShowDailyEntry(true)}
+                    style={{
+                        display: 'flex', alignItems: 'center', gap: '0.5rem',
+                        background: 'linear-gradient(135deg, #3b82f6, #10b981)',
+                        border: 'none',
+                        color: '#ffffff', padding: '0.6rem 1.25rem', borderRadius: '0.75rem',
+                        cursor: 'pointer', fontSize: '0.875rem', fontWeight: 700,
+                        boxShadow: '0 4px 14px rgba(59, 130, 246, 0.3)'
+                    }}
+                >
+                    <Calendar size={17} /> + Daily Entry
+                </button>
+            )}
+            {isAdmin && (
+                <button
+                    type="button"
+                    onClick={() => setShowSettings(!showSettings)}
+                    style={{
+                        display: 'flex', alignItems: 'center', gap: '0.5rem',
+                        background: showSettings ? 'var(--accent-color)' : 'var(--glass-highlight)',
+                        border: '1px solid var(--glass-border)',
+                        color: 'var(--text-primary)', padding: '0.6rem 1.25rem', borderRadius: '0.75rem',
+                        cursor: 'pointer', fontSize: '0.875rem', fontWeight: 500
+                    }}
+                >
+                    <Settings size={18} /> Production Wastage
+                </button>
+            )}
+        </div>
+    );
+
+    const dailyEntryModalEl = (
+        <DailyProductionEntryModal
+            isOpen={showDailyEntry}
+            onClose={() => setShowDailyEntry(false)}
+            onSaved={({ count, date }) => handleProductionMutated({ action: 'add', count, date })}
+            existingData={data}
+            lockedMonths={lockedMonths}
+            entryLockConfig={entryLockConfig}
+            isAdmin={isAdminUser}
+            isMobile={isMobile}
+        />
+    );
+
+    if (stockIn.length === 0 && preProd.length === 0 && postProd.length === 0) {
         return (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '16rem', color: 'var(--text-secondary)' }}>
-                <Package size={48} style={{ marginBottom: '1rem', opacity: 0.5 }} />
-                <p>No production data found for period: {selectedMonth}</p>
-                <p style={{ fontSize: '0.875rem', marginTop: '0.5rem' }}>Try uploading (append) the "Daily Stocks" file again.</p>
+            <div className="animate-fade-in">
+                <ReconciliationDiscrepancyBanner selectedMonth={selectedMonth} selectedYear={selectedYear} />
+                {renderToast()}
+                {renderActionBar()}
+                <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '18rem', padding: '2rem', color: 'var(--text-secondary)', textAlign: 'center', border: '1px solid var(--glass-border)' }}>
+                    <Package size={48} style={{ marginBottom: '1rem', opacity: 0.5 }} />
+                    <p style={{ margin: 0, fontWeight: 600, color: 'var(--text-primary)' }}>No production data found for period: {selectedMonth}</p>
+                    <p style={{ fontSize: '0.875rem', marginTop: '0.5rem', marginBottom: '1.25rem' }}>
+                        {canAddEntry
+                            ? 'Start logging today\'s Stock In, Production Input, and Finished Output directly — no Excel needed.'
+                            : 'No production logs have been recorded for this period yet.'}
+                    </p>
+                    {canAddEntry && (
+                        <button
+                            type="button"
+                            onClick={() => setShowDailyEntry(true)}
+                            style={{
+                                display: 'flex', alignItems: 'center', gap: '0.5rem',
+                                background: 'linear-gradient(135deg, #3b82f6, #10b981)',
+                                border: 'none', color: '#ffffff',
+                                padding: '0.7rem 1.5rem', borderRadius: '0.75rem',
+                                cursor: 'pointer', fontSize: '0.9rem', fontWeight: 700,
+                                boxShadow: '0 6px 18px rgba(59, 130, 246, 0.35)'
+                            }}
+                        >
+                            <Plus size={18} /> Add Daily Production Entry
+                        </button>
+                    )}
+                </div>
+                {dailyEntryModalEl}
             </div>
         );
     }
-
-
 
     return (
         <div className="animate-fade-in">
             {/* Stage 3D: Persistent Discrepancy Alert Banner */}
             <ReconciliationDiscrepancyBanner selectedMonth={selectedMonth} selectedYear={selectedYear} />
-            {/* Admin Controls */}
-            {isAdmin && (
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '1rem', marginBottom: '1.5rem' }}>
-                    <button
-                        onClick={() => setShowSettings(!showSettings)}
-                        style={{
-                            display: 'flex', alignItems: 'center', gap: '0.5rem',
-                            background: showSettings ? 'var(--accent-color)' : 'var(--glass-highlight)',
-                            border: '1px solid var(--glass-border)',
-                            color: 'var(--text-primary)', padding: '0.6rem 1.25rem', borderRadius: '0.75rem',
-                            cursor: 'pointer', fontSize: '0.875rem', fontWeight: 500
-                        }}
-                    >
-                        <Settings size={18} /> Production Wastage
-                    </button>
-                </div>
-            )}
+            {renderToast()}
+            {/* Action Controls (Daily Entry + Wastage Settings) */}
+            {renderActionBar()}
 
 
             {/* Admin Settings Panel */}
@@ -1343,12 +2086,61 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin }
             <div style={{
                 display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.5rem', height: isMobile ? 'auto' : '600px'
             }}>
-                <DataTable title="Stock In Log" count={sortedStockIn.length} color="#60a5fa" items={sortedStockIn} />
-                <DataTable title="Production Input" count={sortedPreProd.length} color="#fbbf24" items={sortedPreProd} />
-                <DataTable title="Finished Output" count={sortedPostProd.length} color="#34d399" items={sortedPostProd} />
+                <ProductionLogTable
+                    title="Stock In Log"
+                    typeKey="stock_in"
+                    count={sortedStockIn.length}
+                    color="#60a5fa"
+                    items={sortedStockIn}
+                    materialOptions={materialOptionsMap.stock_in}
+                    defaultMaterial="Ginger"
+                    canAdd={canAddEntry}
+                    canEdit={canEditEntry}
+                    canDelete={canDeleteEntry}
+                    isAdmin={isAdminUser}
+                    lockedMonths={lockedMonths}
+                    entryLockConfig={entryLockConfig}
+                    onMutated={handleProductionMutated}
+                    onNotify={showToast}
+                />
+                <ProductionLogTable
+                    title="Production Input"
+                    typeKey="usage"
+                    count={sortedPreProd.length}
+                    color="#fbbf24"
+                    items={sortedPreProd}
+                    materialOptions={materialOptionsMap.usage}
+                    defaultMaterial="Garlic"
+                    canAdd={canAddEntry}
+                    canEdit={canEditEntry}
+                    canDelete={canDeleteEntry}
+                    isAdmin={isAdminUser}
+                    lockedMonths={lockedMonths}
+                    entryLockConfig={entryLockConfig}
+                    onMutated={handleProductionMutated}
+                    onNotify={showToast}
+                />
+                <ProductionLogTable
+                    title="Finished Output"
+                    typeKey="production"
+                    count={sortedPostProd.length}
+                    color="#34d399"
+                    items={sortedPostProd}
+                    materialOptions={materialOptionsMap.production}
+                    defaultMaterial="Ginger Garlic Paste"
+                    canAdd={canAddEntry}
+                    canEdit={canEditEntry}
+                    canDelete={canDeleteEntry}
+                    isAdmin={isAdminUser}
+                    lockedMonths={lockedMonths}
+                    entryLockConfig={entryLockConfig}
+                    onMutated={handleProductionMutated}
+                    onNotify={showToast}
+                />
             </div>
 
-
+            {/* Daily Production Entry Sheet Modal */}
+            {dailyEntryModalEl}
         </div>
     );
 };

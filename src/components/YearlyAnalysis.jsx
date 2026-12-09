@@ -1369,7 +1369,7 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                 }
             };
         });
-    }, [selectedYear, transactions, productionData, invoiceDiscounts, simHistory, retailCustomersList, wholesaleWeightLimit]);
+    }, [selectedYear, transactions, productionData, invoiceDiscounts, simHistory, retailCustomersList, wholesaleWeightLimit, cogsEnabled]);
 
     const cumulativeAnalysis = useMemo(() => {
         if (!selectedYear) return { revenue: 0, expenses: 0, profit: 0, actualROI: 0, targetROI: 0, diffYears: 0, isOnTrack: false };
@@ -3959,7 +3959,7 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                         width: '100%', maxWidth: '480px',
                         background: '#0f172a', border: '1px solid rgba(245, 158, 11, 0.35)',
                         borderRadius: '1rem', padding: '1.5rem', boxShadow: '0 24px 60px rgba(0,0,0,0.6)',
-                        color: '#f8fafc'
+                        color: '#f8fafc', maxHeight: '90vh', overflowY: 'auto'
                     }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
                             <div>

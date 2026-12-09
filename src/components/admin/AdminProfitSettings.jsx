@@ -160,7 +160,7 @@ const AdminProfitSettings = () => {
                             {["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(m => <option key={m} value={m}>{m}</option>)}
                         </select>
                         <select value={newOverride.year} onChange={e => setNewOverride({...newOverride, year: e.target.value})} style={{ width: '80px', padding: '0.4rem', borderRadius: '4px', background: '#333', border: '1px solid var(--glass-border)', color: 'white' }}>
-                            {[2024, 2025, 2026].map(y => <option key={y} value={y}>{y}</option>)}
+                            {Array.from({ length: Math.max(5, new Date().getFullYear() - 2024 + 3) }, (_, i) => 2024 + i).map(y => <option key={y} value={y}>{y}</option>)}
                         </select>
                         <input type="number" placeholder="%" value={newOverride.percent} onChange={e => setNewOverride({...newOverride, percent: e.target.value})} style={{ width: '60px', padding: '0.4rem', borderRadius: '4px', background: '#333', border: '1px solid var(--glass-border)', color: 'white' }} />
                         <button onClick={handleAddOverride} style={{ padding: '0.4rem 1rem', background: '#f59e0b', color: 'black', border: 'none', borderRadius: '4px', fontWeight: 700, cursor: 'pointer' }}>Apply</button>

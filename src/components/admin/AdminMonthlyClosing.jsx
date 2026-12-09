@@ -72,6 +72,8 @@ const AdminMonthlyClosing = () => {
             let q = supabase.from(table).select(select);
             if (startDate) q = q.gte(dateCol, startDate);
             if (endDate) q = q.lte(dateCol, endDate);
+            // Deterministic sort prevents skipped/duplicated rows across 1000-row pages
+            q = q.order(dateCol, { ascending: true }).order('id', { ascending: true });
             const { data, error } = await q.range(from, from + batch - 1);
             if (error) return all;
             all = all.concat(data || []);
@@ -89,8 +91,9 @@ const AdminMonthlyClosing = () => {
 
             const [
                 closingState,
-                txns,
+                rawTxns,
                 discounts,
+                prodLogs,
                 stkRes,
                 payRes,
                 discRes,
@@ -100,8 +103,9 @@ const AdminMonthlyClosing = () => {
                 mReserveRes
             ] = await Promise.all([
                 fetchMonthlyClosingState(),
-                fetchAllRows('transactions', 'id, date, amount, payment_mode, item_name, invoice_no', yearStart, yearEnd, 'date'),
-                fetchAllRows('invoice_discounts', 'discount_date, discount_amount', yearStart, yearEnd, 'discount_date'),
+                fetchAllRows('transactions', 'id, date, amount, payment_mode, item_name, invoice_no, quantity, customer_name', yearStart, yearEnd, 'date'),
+                fetchAllRows('invoice_discounts', 'id, discount_date, discount_amount', yearStart, yearEnd, 'discount_date'),
+                fetchAllRows('production_logs', 'id, date, type, material, weight, status, is_deleted', yearStart, yearEnd, 'date'),
                 supabase.from('profit_stakeholders').select('*').order('created_at', { ascending: true }),
                 supabase.from('profit_payouts').select('*').like('month_year', `%${selectedYear}%`),
                 supabase.from('reconciliation_discrepancies').select('id, reporting_period, resolution_status').eq('resolution_status', 'open'),
@@ -110,6 +114,28 @@ const AdminMonthlyClosing = () => {
                 supabase.from('system_settings').select('key, value').in('key', ['profit_reserve_percentage', 'financial_model_cogs_enabled']),
                 supabase.from('profit_monthly_settings').select('*').like('month_year', `%${selectedYear}%`)
             ]);
+
+            // Mirror App.jsx deduplication exactly (Stage 3Q):
+            // - Preserve distinct Sales / Invoice Total rows by primary key (id)
+            // - Exclude synthetic INV-MISSING-* sales rows
+            // - Deduplicate non-sales (Expense, Purchase, Supplier_Payment) by business key
+            const uniqueTxnsMap = new Map();
+            (rawTxns || []).forEach(t => {
+                const isSales = t.payment_mode === 'Sales' || t.payment_mode === 'Invoice Total';
+                if (isSales && String(t.invoice_no || '').trim().toUpperCase().startsWith('INV-MISSING-')) return;
+                let key;
+                if (isSales) {
+                    key = t.id || `${t.date}-${t.invoice_no}-${Number(t.amount).toFixed(2)}-${Number(t.quantity || 0)}-${t.customer_name}-${t.item_name}`;
+                } else {
+                    const invKey = t.payment_mode === 'Supplier_Payment' ? '' : t.invoice_no;
+                    key = `${t.date}-${invKey}-${Number(t.amount).toFixed(2)}-${Number(t.quantity || 0)}-${t.customer_name}-${t.item_name}`;
+                }
+                if (!uniqueTxnsMap.has(key)) {
+                    uniqueTxnsMap.set(key, t);
+                }
+            });
+            const txns = Array.from(uniqueTxnsMap.values());
+            const activeProdLogs = (prodLogs || []).filter(l => l.status !== 'approved_deleted' && !l.is_deleted);
 
             setTableReady(closingState.tableReady);
             setClosingsByMonth(closingState.closingsByMonth);
@@ -134,67 +160,100 @@ const AdminMonthlyClosing = () => {
             });
             setMonthlyReserveOverrides(mOverrides);
 
-            // Compute per-month financial summary + prefix-aware sequence gap check
+            // Compute per-month financial summary (100% aligned with Dashboard & YearlyAnalysis/Profit Hub)
             const metrics = {};
+            const excludeKw = ['subtotal', 'sub total', 'taxable', 'net amount', 'gross amount', 'round off', 'rounded off', 'roundoff', 'gst', 'total'];
+            const materialKeywords = ['GINGER', 'GARLIC', 'JAYAKODI', 'SENTHIL', 'SVG', 'PK', 'POONDU', 'DESI 3A', 'DESI 4A'];
+            const waterKeywords = ['WATER', 'CAN WATER', 'WATER CAN'];
+
             MONTH_NAMES.forEach((mName, idx) => {
                 const mKey = `${mName} ${selectedYear}`;
                 const prefix = `${selectedYear}-${String(idx + 1).padStart(2, '0')}`;
                 const mTxns = txns.filter(t => t.date && t.date.startsWith(prefix));
                 const mDiscounts = discounts.filter(d => d.discount_date && d.discount_date.startsWith(prefix));
+                const mLogs = activeProdLogs.filter(l => l.date && l.date.startsWith(prefix));
 
-                const excludeKw = ['subtotal', 'sub total', 'taxable', 'net amount', 'gross amount', 'round off', 'rounded off', 'roundoff', 'gst', 'total'];
-                let grossSales = 0;
-                let salesReturns = 0;
+                // Sales logic matching YearlyAnalysis / Dashboard
+                const allSales = mTxns.filter(t => String(t.payment_mode || '').toLowerCase().includes('sale'));
+                const salesReturnRows = mTxns.filter(t => t.payment_mode === 'Sales Return');
+                const invoiceTotalRows = mTxns.filter(t => t.payment_mode === 'Invoice Total');
+                const salesSummaryRows = allSales.filter(t => String(t.payment_mode || '').toLowerCase() === 'sales summary' && t.payment_mode !== 'Sales Return');
+
+                const granularSales = allSales.filter(t => {
+                    const mode = String(t.payment_mode || '').toLowerCase();
+                    if (mode === 'sales summary' || mode === 'profitsummary' || mode === 'invoice total' || mode === 'sales return') return false;
+                    const invStr = String(t.invoice_no || '').trim().toUpperCase();
+                    if (invStr.startsWith('INV-MISSING-')) return false;
+                    const desc = String(t.item_name || '').toLowerCase();
+                    const isCN = desc.includes('credit note') || desc.includes('return') || desc.includes('refund') || desc.includes('cn');
+                    if (isCN) return true;
+                    if (excludeKw.some(k => desc.includes(k))) return false;
+                    return true;
+                });
+
+                const selectedSalesRows = (invoiceTotalRows.length === 0 && granularSales.length === 0)
+                    ? salesSummaryRows
+                    : granularSales;
+
+                const grossSales = selectedSalesRows.reduce((s, t) => s + Math.abs(Number(t.amount || 0)), 0);
+                const salesReturns = salesReturnRows.reduce((s, t) => s + Math.abs(Number(t.amount || 0)), 0);
+                const totalDiscounts = mDiscounts.reduce((s, d) => s + Number(d.discount_amount || 0), 0);
+                const netSales = grossSales - salesReturns - totalDiscounts;
+
+                // Expenses & Purchases (signed amounts, matching Dashboard & YearlyAnalysis)
                 let expenses = 0;
                 let purchases = 0;
-                const invoiceGroups = new Map();
-
-                mTxns.forEach(t => {
-                    const mode = String(t.payment_mode || '').toLowerCase();
-                    const invStr = String(t.invoice_no || '').trim().toUpperCase();
+                let materialsCost = 0;
+                const expenseRows = mTxns.filter(t =>
+                    String(t.payment_mode || '').toLowerCase().includes('expense') || t.payment_mode === 'Purchase'
+                );
+                expenseRows.forEach(t => {
                     const amt = Number(t.amount || 0);
+                    if (t.payment_mode === 'Purchase') purchases += amt;
+                    else expenses += amt;
 
-                    if (mode === 'sales return') {
-                        salesReturns += Math.abs(amt);
-                        return;
+                    const nameUpper = String(t.item_name || '').toUpperCase();
+                    const hasPBill = t.invoice_no && String(t.invoice_no).trim().toUpperCase().startsWith('P-');
+                    const isMaterial = (t.payment_mode === 'Purchase') || hasPBill || materialKeywords.some(k => nameUpper.includes(k));
+                    const isWater = waterKeywords.some(k => nameUpper.includes(k));
+                    const isEssential = nameUpper.includes('ESSENTIAL');
+                    if ((isMaterial && !isEssential) || isWater) {
+                        materialsCost += amt;
                     }
-                    if (mode === 'expense') {
-                        expenses += Math.abs(amt);
-                        return;
-                    }
-                    if (mode === 'purchase') {
-                        purchases += Math.abs(amt);
-                        return;
-                    }
-                    if (mode.includes('sale') && mode !== 'sales summary' && mode !== 'profitsummary' && mode !== 'invoice total') {
-                        if (invStr.startsWith('INV-MISSING-')) return;
-                        const desc = String(t.item_name || '').toLowerCase();
-                        const isCN = desc.includes('credit note') || desc.includes('return') || desc.includes('refund') || desc.includes('cn');
-                        if (!isCN && excludeKw.some(k => desc.includes(k))) return;
+                });
 
-                        grossSales += Math.abs(amt);
-                        if (invStr) {
-                            const match = invStr.match(/^([A-Z_\s-]*?)(\d+)$/);
-                            if (match) {
-                                const rp = match[1].replace(/\s+/g, '');
-                                const p = rp ? (rp.endsWith('-') ? rp : `${rp}-`) : 'INV-';
-                                const n = parseInt(match[2], 10);
-                                if (!isNaN(n)) {
-                                    if (!invoiceGroups.has(p)) invoiceGroups.set(p, new Set());
-                                    invoiceGroups.get(p).add(n);
-                                }
+                // Production kg for optional COGS pass
+                let purchasesKg = 0;
+                let peeledKg = 0;
+                mLogs.forEach(l => {
+                    const wt = Number(l.weight || 0);
+                    if (l.type === 'stock_in') {
+                        const nm = String(l.material || '').trim().toUpperCase();
+                        const isOS = nm.startsWith('OS') || nm.startsWith('O.S') || nm.includes('OPENING') || nm.includes('B/F');
+                        if (!isOS) purchasesKg += wt;
+                    } else if (l.type === 'usage') {
+                        peeledKg += wt;
+                    }
+                });
+
+                // Prefix-aware sequence gap check on granular sales
+                const invoiceGroups = new Map();
+                granularSales.forEach(t => {
+                    const invStr = String(t.invoice_no || '').trim().toUpperCase();
+                    if (invStr) {
+                        const match = invStr.match(/^([A-Z_\s-]*?)(\d+)$/);
+                        if (match) {
+                            const rp = match[1].replace(/\s+/g, '');
+                            const p = rp ? (rp.endsWith('-') ? rp : `${rp}-`) : 'INV-';
+                            const n = parseInt(match[2], 10);
+                            if (!isNaN(n)) {
+                                if (!invoiceGroups.has(p)) invoiceGroups.set(p, new Set());
+                                invoiceGroups.get(p).add(n);
                             }
                         }
                     }
                 });
 
-                const totalDiscounts = mDiscounts.reduce((s, d) => s + Number(d.discount_amount || 0), 0);
-                const netSales = grossSales - salesReturns - totalDiscounts;
-                const totalExpenses = expenses + purchases;
-                const netProfit = netSales - totalExpenses;
-                const profitMargin = netSales > 0 ? (netProfit / netSales) * 100 : 0;
-
-                // Sequence gap count per prefix
                 let invoiceGaps = 0;
                 let invoiceCount = 0;
                 invoiceGroups.forEach(numSet => {
@@ -205,6 +264,9 @@ const AdminMonthlyClosing = () => {
                     }
                 });
 
+                const totalExpenses = expenses + purchases;
+                const netProfit = netSales - totalExpenses;
+                const profitMargin = netSales > 0 ? (netProfit / netSales) * 100 : 0;
                 const openDisc = (discRes.data || []).filter(d => d.reporting_period && d.reporting_period.startsWith(prefix)).length;
                 const activeReserve = mOverrides[mKey] !== undefined ? mOverrides[mKey] : globalReserve;
                 const reserveAmount = (netProfit * activeReserve) / 100;
@@ -212,13 +274,16 @@ const AdminMonthlyClosing = () => {
                 metrics[mKey] = {
                     monthYear: mKey,
                     prefix,
-                    hasActivity: mTxns.length > 0,
+                    hasActivity: mTxns.length > 0 || mLogs.length > 0,
                     grossSales,
                     salesReturns,
                     totalDiscounts,
                     netSales,
                     expenses,
                     purchases,
+                    materialsCost,
+                    purchasesKg,
+                    peeledKg,
                     totalExpenses,
                     netProfit,
                     profitMargin,
@@ -229,6 +294,24 @@ const AdminMonthlyClosing = () => {
                     openDiscrepancies: openDisc
                 };
             });
+
+            // Apply COGS Model Pass if globally enabled (matches YearlyAnalysis.jsx Pass 2)
+            if (isCogs) {
+                const allMonths = Object.values(metrics);
+                const globalMaterialCost = allMonths.reduce((s, m) => s + m.materialsCost, 0);
+                const globalPurchasesKg = allMonths.reduce((s, m) => s + m.purchasesKg, 0);
+                const ytdAvgPrice = globalPurchasesKg > 0 ? (globalMaterialCost / globalPurchasesKg) : 100;
+
+                allMonths.forEach(m => {
+                    const consumedMaterialCost = m.peeledKg * ytdAvgPrice;
+                    const newTotalExpenses = (m.totalExpenses - m.materialsCost) + consumedMaterialCost;
+                    const newNetProfit = m.netSales - newTotalExpenses;
+                    m.totalExpenses = newTotalExpenses;
+                    m.netProfit = newNetProfit;
+                    m.profitMargin = m.netSales > 0 ? (newNetProfit / m.netSales) * 100 : 0;
+                    m.reserveAmount = (newNetProfit * m.activeReserve) / 100;
+                });
+            }
 
             setMonthMetrics(metrics);
         } catch (err) {
@@ -434,7 +517,7 @@ const AdminMonthlyClosing = () => {
             )}
 
             {/* 12-Month Status Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '1rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 275px), 1fr))', gap: '1rem' }}>
                 {MONTH_NAMES.map(mName => {
                     const monthYear = `${mName} ${selectedYear}`;
                     const m = monthMetrics[monthYear] || {};

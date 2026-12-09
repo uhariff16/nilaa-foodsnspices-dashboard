@@ -13,8 +13,8 @@ const AdminCleanup = () => {
 
     const [targets, setTargets] = useState({ sales: true, production: true, payments: false });
 
-    // Generate Year Options
-    const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - i);
+    // Generate Year Options (includes upcoming year for rollover prep)
+    const years = Array.from({ length: 6 }, (_, i) => (new Date().getFullYear() + 1) - i);
     const months = [
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"

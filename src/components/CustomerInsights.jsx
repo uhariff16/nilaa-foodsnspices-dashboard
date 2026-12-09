@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabaseClient';
 import { Users, TrendingUp, DollarSign, ArrowUpRight, ArrowDownRight, Award, Clock, MapPin, Phone, Search, ArrowUpDown, ChevronUp, ChevronDown } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, PieChart, Pie } from 'recharts';
 
-const CustomerInsights = ({ selectedMonth }) => {
+const CustomerInsights = ({ selectedMonth, selectedYear }) => {
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
     useEffect(() => {
         const handleResize = () => setIsMobile(window.innerWidth < 768);
@@ -21,7 +21,7 @@ const CustomerInsights = ({ selectedMonth }) => {
 
     useEffect(() => {
         fetchData();
-    }, [selectedMonth]);
+    }, [selectedMonth, selectedYear]);
 
     const fetchData = async () => {
         setLoading(true);
@@ -46,6 +46,8 @@ const CustomerInsights = ({ selectedMonth }) => {
             
             if (targetDate) {
                 query = query.eq('date', targetDate);
+            } else if (selectedYear) {
+                query = query.gte('date', `${selectedYear}-01-01`).lte('date', `${selectedYear}-12-31`);
             }
 
             const { data: statsData, error: statsError } = await query.order('profit', { ascending: false });

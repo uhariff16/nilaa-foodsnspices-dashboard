@@ -359,6 +359,40 @@ const Dashboard = (props) => {
         return `${m[d.getMonth()]} ${d.getFullYear()}`;
     });
     const [selectedYear, setSelectedYear] = React.useState(() => String(new Date().getFullYear()));
+    const availableYears = React.useMemo(() => {
+        const nowYear = new Date().getFullYear();
+        let maxYear = nowYear + 1; // Always include upcoming year (e.g., 2027)
+        (data?.transactions || []).forEach(t => {
+            const y = parseInt(String(t.parsedDate || '').slice(0, 4), 10);
+            if (!isNaN(y) && y > maxYear && y <= nowYear + 5) maxYear = y;
+        });
+        [...(props.productionData?.stockIn || []), ...(props.productionData?.preProduction || []), ...(props.productionData?.postProduction || [])].forEach(p => {
+            const y = parseInt(String(p.date || '').slice(0, 4), 10);
+            if (!isNaN(y) && y > maxYear && y <= nowYear + 5) maxYear = y;
+        });
+        const selY = parseInt(selectedYear, 10);
+        if (!isNaN(selY) && selY > maxYear) maxYear = selY;
+        const yrs = [];
+        for (let y = 2025; y <= maxYear; y++) yrs.push(String(y));
+        return yrs;
+    }, [data?.transactions, props.productionData, selectedYear]);
+
+    const handleSelectYear = (year) => {
+        setSelectedYear(year);
+        if (selectedMonth === 'Overall') return;
+        const now = new Date();
+        const nowYear = now.getFullYear();
+        const targetYear = parseInt(year, 10);
+        if (targetYear === nowYear) {
+            setSelectedMonth(`${monthNames[now.getMonth()]} ${year}`);
+        } else if (targetYear > nowYear) {
+            setSelectedMonth(`Jan ${year}`);
+        } else {
+            const [curMon] = String(selectedMonth || '').split(' ');
+            const validMon = monthNames.includes(curMon) ? curMon : 'Jan';
+            setSelectedMonth(`${validMon} ${year}`);
+        }
+    };
     const closedMonths = props.monthlyClosings?.closedMonths || [];
     const closingsByMonth = props.monthlyClosings?.closingsByMonth || {};
     const isSelectedMonthClosed = selectedMonth !== 'Overall' && closedMonths.includes(selectedMonth);
@@ -967,7 +1001,7 @@ const Dashboard = (props) => {
         // Sum paid payouts for the previous month
         const filtered = profitPayouts.filter(p => p.month_year === prevMonthStr && p.status === 'paid');
         return filtered.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
-    }, [profitPayouts, selectedMonth]);
+    }, [profitPayouts, selectedMonth, selectedYear]);
 
     // [NEW] Provision for Pending Supplier Payments (initialized to 0, ready for future integration)
     // Compute Supplier Payments & Pending
@@ -1837,9 +1871,9 @@ const Dashboard = (props) => {
             {/* Header: Desktop Header when !isMobile, Compact Professional Mobile Header when isMobile */}
             {!isMobile ? (
                 <header style={{
-                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem',
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem',
                     borderBottom: '1px solid var(--glass-border)', paddingBottom: '1rem',
-                    flexWrap: 'wrap', gap: '1rem'
+                    flexWrap: 'wrap', gap: '0.85rem 1.25rem'
                 }}>
                     {/* Debug Error Banner */}
                     {props.debugError && (
@@ -1853,30 +1887,30 @@ const Dashboard = (props) => {
                     )}
 
                     {/* Left Side: Logo + Title + Report Info */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                        <img src={logo} alt="Nilaa Foods" style={{ height: '120px', objectFit: 'contain' }} />
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                            <div>
-                                <h1 style={{ fontSize: '1.5rem', margin: 0, lineHeight: 1.2 }}>Nilaa Foods & Spices</h1>
-                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', margin: 0 }}>Executive Dashboard</p>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: 0, flexShrink: 1 }}>
+                        <img src={logo} alt="Nilaa Foods" style={{ height: '76px', width: 'auto', objectFit: 'contain', borderRadius: '0.5rem', flexShrink: 0 }} />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem', minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.55rem', flexWrap: 'wrap' }}>
+                                <h1 style={{ fontSize: '1.3rem', margin: 0, lineHeight: 1.2, whiteSpace: 'nowrap' }}>Nilaa Foods & Spices</h1>
+                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500, whiteSpace: 'nowrap' }}>Executive Dashboard</span>
                             </div>
 
-                            {/* Report Info & Dates - Moved Here */}
-                            <div style={{ marginTop: '0.5rem', borderTop: '1px solid var(--glass-border)', paddingTop: '0.5rem' }}>
-                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                            {/* Report Info & Dates */}
+                            <div style={{ marginTop: '0.25rem', borderTop: '1px solid var(--glass-border)', paddingTop: '0.3rem' }}>
+                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.78rem', margin: 0 }}>
                                     {activeTab === 'production'
                                         ? selectedMonth + " Production Report"
                                         : selectedMonth + " Consolidated Report • " + filteredTransactions.length + " Transactions"
                                     }
                                 </p>
-                                <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem', marginTop: '0.25rem' }}>
+                                <div style={{ display: 'flex', gap: '0.75rem', fontSize: '0.7rem', marginTop: '0.18rem', flexWrap: 'wrap' }}>
                                     {lastUpdatedInfo.production && (
-                                        <span style={{ color: '#f59e0b', fontWeight: 600 }}>
+                                        <span style={{ color: '#f59e0b', fontWeight: 600, whiteSpace: 'nowrap' }}>
                                             Stock & Prod Upd: {formatLastUpdated(lastUpdatedInfo.production)}
                                         </span>
                                     )}
                                     {lastUpdatedInfo.sales && (
-                                        <span style={{ color: '#10b981', fontWeight: 600 }}>
+                                        <span style={{ color: '#10b981', fontWeight: 600, whiteSpace: 'nowrap' }}>
                                             Sales Upd: {formatLastUpdated(lastUpdatedInfo.sales)}
                                         </span>
                                     )}
@@ -1885,77 +1919,103 @@ const Dashboard = (props) => {
                         </div>
                     </div>
 
-                    {/* Right Side: Action Buttons */}
-                    <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', gap: '0.5rem' }}>
-                            {/* Theme Toggle */}
+                    {/* Right Side: Compact Aligned Action Toolbar */}
+                    <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', marginLeft: 'auto' }}>
+                        {/* Theme Toggle (Compact Icon Button) */}
+                        <button
+                            className="btn-primary"
+                            style={{
+                                display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                                width: '36px', height: '36px', padding: 0, borderRadius: '0.55rem',
+                                background: 'transparent',
+                                border: '1px solid var(--glass-border)',
+                                color: 'var(--text-primary)',
+                                boxShadow: 'none'
+                            }}
+                            onClick={toggleTheme}
+                            title={"Switch to " + (theme === 'dark' ? 'Light' : 'Dark') + " Mode"}
+                            aria-label={"Switch to " + (theme === 'dark' ? 'Light' : 'Dark') + " Mode"}
+                        >
+                            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+                        </button>
+
+                        {/* Time & Attendance standalone navigation */}
+                        {canAccessAttendance && (
                             <button
                                 className="btn-primary"
                                 style={{
-                                    display: 'flex', alignItems: 'center', gap: '0.5rem',
+                                    display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                                    height: '36px', padding: '0 0.72rem', borderRadius: '0.55rem', fontSize: '0.8rem', whiteSpace: 'nowrap',
                                     background: 'transparent',
                                     border: '1px solid var(--glass-border)',
                                     color: 'var(--text-primary)',
                                     boxShadow: 'none'
                                 }}
-                                onClick={toggleTheme}
-                                title={"Switch to " + (theme === 'dark' ? 'Light' : 'Dark') + " Mode"}
+                                onClick={() => navigate('/attendance')}
+                                title="Time & Attendance"
                             >
-                                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-                                {theme === 'dark' ? 'Light' : 'Dark'}
-                            </button>
-
-                            {/* Time & Attendance standalone navigation */}
-                            {canAccessAttendance && (
-                                <button
-                                    className="btn-primary"
-                                    style={{
-                                        display: 'flex', alignItems: 'center', gap: '0.5rem',
-                                        background: 'transparent',
-                                        border: '1px solid var(--glass-border)',
-                                        color: 'var(--text-primary)',
-                                        boxShadow: 'none'
-                                    }}
-                                    onClick={() => navigate('/attendance')}
-                                >
-                                    <Clock size={18} />
-                                    Time & Attendance
-                                </button>
-                            )}
-                        </div>
-
-                        <button className="btn-primary" onClick={handleDownloadReport}>
-                            <Download size={18} style={{ marginRight: '0.5rem' }} /> Download
-                        </button>
-                        {props.isAdmin && (
-                            <button className="btn-primary"
-                                disabled={props.isSyncing}
-                                style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none', opacity: props.isSyncing ? 0.7 : 1 }}
-                                onClick={async () => {
-                                    if (props.onSync) {
-                                        await props.onSync();
-                                    }
-                                }}
-                            >
-                                <RefreshCw size={18} style={{ marginRight: '0.5rem', animation: props.isSyncing ? 'spin 1s linear infinite' : 'none' }} />
-                                {props.isSyncing ? 'Syncing...' : 'Sync Data'}
+                                <Clock size={15} />
+                                Attendance
                             </button>
                         )}
-                        <button className="btn-primary" style={{ background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none' }} onClick={() => {
-                            const url = new URL(window.location.href);
-                            url.searchParams.set('refresh', new Date().getTime());
-                            window.location.href = url.toString();
-                        }}>
-                            <RotateCw size={18} style={{ marginRight: '0.5rem' }} /> Refresh
+
+                        <button
+                            className="btn-primary"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', height: '36px', padding: '0 0.8rem', borderRadius: '0.55rem', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+                            onClick={handleDownloadReport}
+                        >
+                            <Download size={15} /> Download
                         </button>
 
                         {props.isAdmin && (
                             <button
                                 className="btn-primary"
-                                style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid var(--glass-border)', color: 'var(--accent-primary)', boxShadow: 'none' }}
+                                disabled={props.isSyncing}
+                                style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                                    height: '36px', padding: '0 0.72rem', borderRadius: '0.55rem', fontSize: '0.8rem', whiteSpace: 'nowrap',
+                                    background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none',
+                                    opacity: props.isSyncing ? 0.7 : 1
+                                }}
+                                onClick={async () => {
+                                    if (props.onSync) {
+                                        await props.onSync();
+                                    }
+                                }}
+                                title="Sync Data"
+                            >
+                                <RefreshCw size={15} style={{ animation: props.isSyncing ? 'spin 1s linear infinite' : 'none' }} />
+                                {props.isSyncing ? 'Syncing...' : 'Sync'}
+                            </button>
+                        )}
+
+                        <button
+                            className="btn-primary"
+                            style={{
+                                display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                                height: '36px', padding: '0 0.72rem', borderRadius: '0.55rem', fontSize: '0.8rem', whiteSpace: 'nowrap',
+                                background: 'transparent', border: '1px solid var(--glass-border)', color: 'var(--text-primary)', boxShadow: 'none'
+                            }}
+                            onClick={() => {
+                                const url = new URL(window.location.href);
+                                url.searchParams.set('refresh', new Date().getTime());
+                                window.location.href = url.toString();
+                            }}
+                        >
+                            <RotateCw size={15} /> Refresh
+                        </button>
+
+                        {props.isAdmin && (
+                            <button
+                                className="btn-primary"
+                                style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                                    height: '36px', padding: '0 0.75rem', borderRadius: '0.55rem', fontSize: '0.8rem', whiteSpace: 'nowrap',
+                                    background: 'rgba(59, 130, 246, 0.12)', border: '1px solid rgba(59, 130, 246, 0.3)', color: 'var(--accent-primary)', boxShadow: 'none'
+                                }}
                                 onClick={() => navigate('/admin')}
                             >
-                                <Settings size={18} style={{ marginRight: '0.5rem' }} /> Admin
+                                <Settings size={15} /> Admin
                             </button>
                         )}
 
@@ -1964,16 +2024,20 @@ const Dashboard = (props) => {
                             <div style={{ position: 'relative' }}>
                                 <button
                                     className="btn-primary"
-                                    style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid var(--glass-border)', color: '#10b981', boxShadow: 'none' }}
+                                    style={{
+                                        display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                                        height: '36px', padding: '0 0.72rem', borderRadius: '0.55rem', fontSize: '0.8rem', whiteSpace: 'nowrap',
+                                        background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', color: '#10b981', boxShadow: 'none'
+                                    }}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         const rect = e.currentTarget.getBoundingClientRect();
-                                        setModulesMenuCoords({ top: rect.bottom + 8, left: rect.left });
+                                        setModulesMenuCoords({ top: rect.bottom + 8, left: Math.min(rect.left, window.innerWidth - 190) });
                                         setShowModulesMenu(!showModulesMenu);
                                         setShowExecutiveMenu(false);
                                     }}
                                 >
-                                    <Layers size={18} style={{ marginRight: '0.5rem' }} /> Modules <ChevronDown size={14} style={{ marginLeft: '0.5rem', transform: showModulesMenu ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+                                    <Layers size={15} /> Modules <ChevronDown size={13} style={{ transform: showModulesMenu ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
                                 </button>
                                 {showModulesMenu && (
                                     <div style={{
@@ -2003,7 +2067,7 @@ const Dashboard = (props) => {
                                                 display: 'flex',
                                                 alignItems: 'center',
                                                 gap: '0.5rem',
-                                                fontSize: '0.9rem',
+                                                fontSize: '0.88rem',
                                                 whiteSpace: 'nowrap'
                                             }}
                                             onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.05)'}
@@ -2020,32 +2084,33 @@ const Dashboard = (props) => {
                         <div style={{
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '1rem',
-                            padding: '0.4rem 1rem',
+                            gap: '0.55rem',
+                            height: '36px',
+                            padding: '0 0.35rem 0 0.45rem',
                             background: 'var(--glass-highlight)',
                             border: '1px solid var(--glass-border)',
-                            borderRadius: '1rem',
-                            backdropFilter: 'blur(10px)',
-                            marginLeft: '0.5rem'
+                            borderRadius: '0.65rem',
+                            backdropFilter: 'blur(10px)'
                         }}>
                             <div style={{
-                                width: '2.5rem',
-                                height: '2.5rem',
-                                borderRadius: '0.75rem',
-                                background: 'rgba(59, 130, 246, 0.1)',
-                                border: '1px solid rgba(59, 130, 246, 0.2)',
+                                width: '26px',
+                                height: '26px',
+                                borderRadius: '0.45rem',
+                                background: 'rgba(59, 130, 246, 0.12)',
+                                border: '1px solid rgba(59, 130, 246, 0.25)',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
-                                color: 'rgb(59, 130, 246)'
+                                color: 'rgb(59, 130, 246)',
+                                flexShrink: 0
                             }}>
-                                <User size={20} />
+                                <User size={15} />
                             </div>
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                <span style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)', lineHeight: 1.2 }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.1 }}>
+                                <span style={{ fontSize: '0.78rem', fontWeight: '600', color: 'var(--text-primary)' }}>
                                     {user?.email?.split('@')[0] || 'User'}
                                 </span>
-                                <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
+                                <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
                                     {role || 'Staff'}
                                 </span>
                             </div>
@@ -2053,9 +2118,11 @@ const Dashboard = (props) => {
                                 onClick={logout}
                                 title="Logout"
                                 style={{
-                                    marginLeft: '0.5rem',
-                                    padding: '0.5rem',
-                                    borderRadius: '0.5rem',
+                                    marginLeft: '0.15rem',
+                                    width: '28px',
+                                    height: '28px',
+                                    padding: 0,
+                                    borderRadius: '0.45rem',
                                     background: 'rgba(239, 68, 68, 0.1)',
                                     border: '1px solid rgba(239, 68, 68, 0.2)',
                                     color: '#ef4444',
@@ -2074,11 +2141,11 @@ const Dashboard = (props) => {
                                     e.currentTarget.style.transform = 'scale(1)';
                                 }}
                             >
-                                <LogOut size={16} />
+                                <LogOut size={14} />
                             </button>
                         </div>
                     </div>
-                </header >
+                </header>
             ) : (
                 /* Compact Professional Mobile Header */
                 <header style={{
@@ -2494,15 +2561,16 @@ const Dashboard = (props) => {
 
             {/* Year Selectors */}
             <div style={{ marginBottom: '1rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                {['2025', '2026'].map(year => (
+                {availableYears.map(year => (
                     <button
                         key={year}
-                        onClick={() => setSelectedYear(year)}
+                        onClick={() => handleSelectYear(year)}
                         style={{
                             background: selectedYear === year ? 'var(--accent-primary)' : 'var(--glass-highlight)',
                             color: selectedYear === year ? 'white' : 'var(--text-secondary)',
                             border: '1px solid var(--glass-border)',
                             padding: '0.4rem 1rem',
+                            minHeight: '38px',
                             borderRadius: '0.5rem',
                             cursor: 'pointer',
                             fontSize: '0.9rem',
@@ -2554,19 +2622,20 @@ const Dashboard = (props) => {
             {isSelectedMonthClosed && (
                 <div style={{
                     marginBottom: '1.25rem',
-                    padding: '0.65rem 1rem',
+                    padding: isMobile ? '0.65rem 0.8rem' : '0.65rem 1rem',
                     borderRadius: '0.75rem',
                     background: 'rgba(245, 158, 11, 0.1)',
                     border: '1px solid rgba(245, 158, 11, 0.32)',
                     display: 'flex',
-                    alignItems: 'center',
+                    flexDirection: isMobile ? 'column' : 'row',
+                    alignItems: isMobile ? 'stretch' : 'center',
                     justifyContent: 'space-between',
                     flexWrap: 'wrap',
-                    gap: '0.75rem',
-                    fontSize: '0.82rem'
+                    gap: '0.6rem',
+                    fontSize: isMobile ? '0.78rem' : '0.82rem'
                 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', color: '#fde68a', flexWrap: 'wrap' }}>
-                        <Lock size={15} color="#fbbf24" />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: '#fde68a', flexWrap: 'wrap', lineHeight: 1.4 }}>
+                        <Lock size={14} color="#fbbf24" style={{ flexShrink: 0 }} />
                         <strong>{selectedMonth} is Closed & Frozen</strong>
                         {selectedMonthClosingInfo?.closed_at && (
                             <span style={{ opacity: 0.85 }}>
@@ -2574,21 +2643,24 @@ const Dashboard = (props) => {
                             </span>
                         )}
                         <span style={{ color: 'var(--text-secondary)' }}>
-                            — {isAdmin ? 'Admin overrides are allowed and automatically logged in the Monthly Closing Audit Trail.' : 'Data is read-only for this period.'}
+                            — {isAdmin ? 'Admin overrides are allowed and logged in the Monthly Closing Audit Trail.' : 'Data is read-only for this period.'}
                         </span>
                     </div>
                     {isAdmin && (
                         <button
                             onClick={() => navigate('/admin')}
                             style={{
-                                padding: '0.3rem 0.7rem',
+                                padding: isMobile ? '0.5rem 0.75rem' : '0.32rem 0.75rem',
                                 borderRadius: '0.45rem',
                                 background: 'rgba(245, 158, 11, 0.18)',
                                 border: '1px solid rgba(245, 158, 11, 0.45)',
                                 color: '#fbbf24',
                                 fontSize: '0.75rem',
                                 fontWeight: 700,
-                                cursor: 'pointer'
+                                cursor: 'pointer',
+                                width: isMobile ? '100%' : 'auto',
+                                textAlign: 'center',
+                                minHeight: isMobile ? '38px' : 'auto'
                             }}
                         >
                             Manage in Monthly Closing
@@ -4999,7 +5071,7 @@ const Dashboard = (props) => {
                 )
             }
 
-            {activeTab === 'insights' && <CustomerInsights selectedMonth={selectedMonth} />}
+            {activeTab === 'insights' && <CustomerInsights selectedMonth={selectedMonth} selectedYear={selectedYear} />}
 
             {
                 activeTab === 'simulator' && (

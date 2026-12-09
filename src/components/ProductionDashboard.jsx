@@ -3,7 +3,7 @@ import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
     Package, Factory, TrendingUp, AlertCircle, Settings, Clock, Zap,
     PlusCircle, ArrowDownCircle, ArrowUpCircle, Plus, Edit2, Trash2,
-    Check, X, Lock, CheckCircle, Calendar
+    Check, X, Lock, CheckCircle, Calendar, ArrowRight, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { fetchMonthlyClosingState } from '../utils/monthlyClosingUtils';
@@ -1019,6 +1019,7 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
 
     const [showSettings, setShowSettings] = useState(false);
     const [showDailyEntry, setShowDailyEntry] = useState(false);
+    const [expandedPerfCards, setExpandedPerfCards] = useState({});
     const [lockedMonths, setLockedMonths] = useState([]);
     const [entryLockConfig, setEntryLockConfig] = useState({ enabled: true, days: 7 });
     const [toast, setToast] = useState(null);
@@ -1439,6 +1440,12 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
             const yearItems = data.stockIn.filter(i => i.date && i.date.startsWith(selectedYear));
             const purchaseItems = yearItems.filter(i => !isOS(i));
             const osItems = yearItems.filter(isOS);
+            const earliestOSMonth = osItems.length > 0
+                ? [...osItems].sort((a, b) => a.date.localeCompare(b.date))[0].date.substring(0, 7)
+                : null;
+            const yearStartOSItems = earliestOSMonth
+                ? osItems.filter(i => i.date.substring(0, 7) === earliestOSMonth)
+                : [];
 
             gingerBalance = purchaseItems.reduce((acc, i) => {
                 const norm = normalizeStr(i.material);
@@ -1449,11 +1456,11 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
                 return (norm.includes('garlic') && !norm.includes('ginger') && !norm.includes('paste') && !norm.includes('peeled')) ? acc + i.weight : acc;
             }, 0);
 
-            gingerOpening = osItems.reduce((acc, i) => {
+            gingerOpening = yearStartOSItems.reduce((acc, i) => {
                 const norm = normalizeStr(i.material);
                 return (norm.includes('ginger') && !norm.includes('garlic') && !norm.includes('paste') && !norm.includes('peeled')) ? acc + i.weight : acc;
             }, 0);
-            garlicOpening = osItems.reduce((acc, i) => {
+            garlicOpening = yearStartOSItems.reduce((acc, i) => {
                 const norm = normalizeStr(i.material);
                 return (norm.includes('garlic') && !norm.includes('ginger') && !norm.includes('paste') && !norm.includes('peeled')) ? acc + i.weight : acc;
             }, 0);
@@ -1626,19 +1633,28 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
     );
 
     const renderActionBar = () => (canAddEntry || isAdmin) && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem' }}>
+        <div style={{
+            display: 'flex',
+            justifyContent: isMobile ? 'stretch' : 'flex-end',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: isMobile ? '0.55rem' : '0.75rem',
+            marginBottom: '1.25rem'
+        }}>
             {canAddEntry && entryLockConfig.enabled && (
                 <div
                     title={`Manual entries older than ${entryLockConfig.days} day${entryLockConfig.days === 1 ? '' : 's'} lock automatically — only Admin can edit or delete them. Configurable in Admin Console → System Settings.`}
                     style={{
-                        display: 'flex', alignItems: 'center', gap: '0.4rem',
-                        padding: '0.45rem 0.85rem', borderRadius: '0.75rem',
+                        display: 'flex', alignItems: 'center', justifyContent: isMobile ? 'center' : 'flex-start', gap: '0.4rem',
+                        padding: '0.45rem 0.85rem', borderRadius: '0.65rem',
                         background: 'rgba(245, 158, 11, 0.1)',
                         border: '1px solid rgba(245, 158, 11, 0.28)',
-                        color: '#fbbf24', fontSize: '0.78rem', fontWeight: 600
+                        color: '#fbbf24', fontSize: '0.76rem', fontWeight: 600,
+                        width: isMobile ? '100%' : 'auto',
+                        boxSizing: 'border-box'
                     }}
                 >
-                    <Lock size={14} />
+                    <Lock size={13} />
                     <span>Auto-Lock: {entryLockConfig.days}d{isAdminUser ? ' (Admin Override)' : ''}</span>
                 </div>
             )}
@@ -1647,15 +1663,18 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
                     type="button"
                     onClick={() => setShowDailyEntry(true)}
                     style={{
-                        display: 'flex', alignItems: 'center', gap: '0.5rem',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem',
                         background: 'linear-gradient(135deg, #3b82f6, #10b981)',
                         border: 'none',
-                        color: '#ffffff', padding: '0.6rem 1.25rem', borderRadius: '0.75rem',
-                        cursor: 'pointer', fontSize: '0.875rem', fontWeight: 700,
-                        boxShadow: '0 4px 14px rgba(59, 130, 246, 0.3)'
+                        color: '#ffffff', padding: isMobile ? '0.65rem 0.9rem' : '0.6rem 1.2rem', borderRadius: '0.65rem',
+                        cursor: 'pointer', fontSize: isMobile ? '0.84rem' : '0.875rem', fontWeight: 700,
+                        boxShadow: '0 4px 14px rgba(59, 130, 246, 0.3)',
+                        flex: isMobile ? '1 1 calc(50% - 0.3rem)' : 'none',
+                        minHeight: isMobile ? '42px' : 'auto',
+                        whiteSpace: 'nowrap'
                     }}
                 >
-                    <Calendar size={17} /> + Daily Entry
+                    <Calendar size={16} /> + Daily Entry
                 </button>
             )}
             {isAdmin && (
@@ -1663,14 +1682,17 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
                     type="button"
                     onClick={() => setShowSettings(!showSettings)}
                     style={{
-                        display: 'flex', alignItems: 'center', gap: '0.5rem',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem',
                         background: showSettings ? 'var(--accent-color)' : 'var(--glass-highlight)',
                         border: '1px solid var(--glass-border)',
-                        color: 'var(--text-primary)', padding: '0.6rem 1.25rem', borderRadius: '0.75rem',
-                        cursor: 'pointer', fontSize: '0.875rem', fontWeight: 500
+                        color: 'var(--text-primary)', padding: isMobile ? '0.65rem 0.9rem' : '0.6rem 1.15rem', borderRadius: '0.65rem',
+                        cursor: 'pointer', fontSize: isMobile ? '0.84rem' : '0.875rem', fontWeight: 500,
+                        flex: isMobile ? '1 1 calc(50% - 0.3rem)' : 'none',
+                        minHeight: isMobile ? '42px' : 'auto',
+                        whiteSpace: 'nowrap'
                     }}
                 >
-                    <Settings size={18} /> Production Wastage
+                    <Settings size={16} /> {isMobile ? 'Wastage' : 'Production Wastage'}
                 </button>
             )}
         </div>
@@ -1876,92 +1898,64 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
                 />
             </div>
 
-            {/* Unified Production Performance (Today, Previous, Weekly, Overall) */}
-            <div className="glass-panel" style={{ padding: '1.5rem', marginBottom: '2rem', border: '1px solid var(--glass-border)', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-                <h3 style={{ fontSize: '1.25rem', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem', borderBottom: '1px solid var(--glass-border)', paddingBottom: '1.5rem', marginBottom: '0', fontWeight: 700 }}>
-                    <TrendingUp size={24} color="#fbbf24" /> Production Performance
-                </h3>
+            {/* Unified Production Performance (Compact 4-Column Comparison Grid) */}
+            <div className="glass-panel" style={{ padding: isMobile ? '1rem' : '1.15rem 1.25rem', marginBottom: '1.5rem', border: '1px solid var(--glass-border)' }}>
+                <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.5rem',
+                    marginBottom: '0.9rem',
+                    paddingBottom: '0.7rem',
+                    borderBottom: '1px solid var(--glass-border)'
+                }}>
+                    <h3 style={{ fontSize: '1.05rem', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0, fontWeight: 700 }}>
+                        <TrendingUp size={19} color="#fbbf24" /> Production Performance
+                    </h3>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#60a5fa', display: 'inline-block' }} />
+                            Input
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#34d399', display: 'inline-block' }} />
+                            Output
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#a78bfa', display: 'inline-block' }} />
+                            Conversion %
+                        </span>
+                    </div>
+                </div>
 
                 {(() => {
-                    const renderBreakdownValue = (breakdown, total, colorStr) => (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', marginTop: '0.5rem', width: '100%' }}>
-                            {breakdown && breakdown.length > 0 ? breakdown.map(([name, weight]) => (
-                                <div key={name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.85rem', color: colorStr, fontWeight: 500 }}>
-                                    <span style={{ marginRight: '0.5rem', whiteSpace: 'normal', wordBreak: 'break-word' }}>{name}:</span>
-                                    <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{weight.toLocaleString('en-IN', { maximumFractionDigits: 0 })} kg</span>
-                                </div>
-                            )) : <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>No data</div>}
-                            <div style={{
-                                display: 'flex', justifyContent: 'space-between', fontSize: '1.25rem', color: 'var(--text-primary)', fontWeight: 700,
-                                borderTop: '1px solid var(--glass-border)', paddingTop: '0.3rem', marginTop: '0.1rem'
-                            }}>
-                                <span>Total:</span>
-                                <span>{total.toLocaleString('en-IN', { maximumFractionDigits: 0 })} kg</span>
-                            </div>
-                        </div>
-                    );
+                    const fmtKg = (val) => Number(val || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
+                    const cleanRange = (str) => String(str || '').replace(/^\(|\)$/g, '').trim();
 
-                    const renderSection = (stats, title, icon, color, bgColor = 'var(--glass-highlight)') => (
-                        <div style={{ backgroundColor: bgColor, borderRadius: '1rem', padding: '1.5rem', border: '1px solid var(--glass-border)' }}>
-                            <h5 style={{ fontSize: '0.9rem', color: color, marginBottom: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem', textTransform: 'uppercase' }}>
-                                {icon} {title}
-                                {stats.label && <span style={{ opacity: 0.7, fontWeight: 400 }}>({stats.label})</span>}
-                                {stats.dateRangeLabel && <span style={{ opacity: 0.7, fontWeight: 400, marginLeft: '0.25rem' }}>{stats.dateRangeLabel}</span>}
-                            </h5>
-                            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1.5rem' }}>
-                                <MetricCard
-                                    title="Input"
-                                    value={renderBreakdownValue(stats.inputBreakdown, stats.input, color)}
-                                    subtext="Raw Material Used"
-                                    icon={Package}
-                                    color={color}
-                                    trend="neutral"
-                                />
-                                <MetricCard
-                                    title="Output"
-                                    value={renderBreakdownValue(stats.outputBreakdown, stats.output, color === '#fbbf24' ? '#34d399' : '#f472b6')} // Dynamic output color
-                                    subtext="Finished Goods"
-                                    icon={Factory}
-                                    color={color === '#fbbf24' ? '#34d399' : '#f472b6'}
-                                    trend="neutral"
-                                />
-                                <MetricCard
-                                    title="Efficiency"
-                                    value={`${stats.efficiency}%`}
-                                    subtext="Conversion Rate"
-                                    icon={AlertCircle}
-                                    color="#a78bfa"
-                                    trend={parseFloat(stats.efficiency) > 50 ? "up" : "down"}
-                                />
-                            </div>
-                        </div>
-                    );
-
-                    // Logic to calculate Overall Date Range - FIXED to show full month if selected
+                    // Logic to calculate Overall Date Range - show full month if selected
                     const getOverallRange = () => {
                         if (selectedMonth !== 'Overall') {
                             const [selMonth, selYear] = selectedMonth.split(' ');
                             const monthMap = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
-                            const lastDay = new Date(selYear, parseInt(monthMap[selMonth]), 0).getDate(); // Get last day of month
-                            return `(01 ${selMonth} - ${lastDay} ${selMonth})`;
+                            const lastDay = new Date(selYear, parseInt(monthMap[selMonth]), 0).getDate();
+                            return `01 ${selMonth} - ${lastDay} ${selMonth}`;
                         }
-
-                        // Fallback for 'Overall' view (show min-max from data)
                         const allDates = [...preProd, ...postProd].map(i => i.date).filter(Boolean);
-                        if (allDates.length === 0) return "";
+                        if (allDates.length === 0) return '';
                         allDates.sort();
                         const start = allDates[0];
                         const end = allDates[allDates.length - 1];
                         const sFmt = new Date(start).toLocaleDateString('en-IN', { month: 'short', day: '2-digit' });
                         const eFmt = new Date(end).toLocaleDateString('en-IN', { month: 'short', day: '2-digit' });
-                        return start === end ? `(${sFmt})` : `(${sFmt} - ${eFmt})`;
+                        return start === end ? sFmt : `${sFmt} - ${eFmt}`;
                     };
                     const overallRange = getOverallRange();
 
-                    // [NEW] Calculate Previous Month Efficiency for Comparison (Date Aligned)
+                    // Calculate Previous Month Efficiency for Date-Aligned Comparison
                     let efficiencyDiff = null;
-                    let prevEfficiencyVal = null; // New variable to store prev value
-                    let prevDateRangeLabel = ""; // New variable for date label
+                    let prevEfficiencyVal = null;
+                    let prevDateRangeLabel = '';
                     if (selectedMonth !== 'Overall') {
                         const [selMonth, selYear] = selectedMonth.split(' ');
                         const monthMap = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
@@ -1969,7 +1963,6 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
                         const currentMonthIndex = monthMap[selMonth];
                         const currentYear = parseInt(selYear);
 
-                        // Calculate Prev Month Year/Index
                         let prevMonthIndex = currentMonthIndex - 1;
                         let prevYear = currentYear;
                         if (prevMonthIndex < 0) {
@@ -1977,14 +1970,10 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
                             prevYear--;
                         }
 
-                        // Format: YYYY-MM
                         const prevMonthPrefix = `${prevYear}-${String(prevMonthIndex + 1).padStart(2, '0')}`;
-
-                        // Find Max Day in Current Month Data to align comparison
-                        let maxDay = 31; // Default to full month
+                        let maxDay = 31;
                         const currentMonthPrefix = `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}`;
 
-                        // Combine dates to find max
                         const currentDates = [
                             ...(data.preProduction || []).filter(i => i.date && i.date.startsWith(currentMonthPrefix)).map(i => i.date),
                             ...(data.postProduction || []).filter(i => i.date && i.date.startsWith(currentMonthPrefix)).map(i => i.date)
@@ -1992,91 +1981,393 @@ const ProductionDashboard = ({ data = {}, selectedMonth, selectedYear, isAdmin, 
 
                         if (currentDates.length > 0) {
                             currentDates.sort();
-                            const lastDate = currentDates[currentDates.length - 1]; // YYYY-MM-DD
+                            const lastDate = currentDates[currentDates.length - 1];
                             maxDay = parseInt(lastDate.split('-')[2]);
                         }
 
-                        // Construct Date Range Label for Previous Month
                         const prevMonthName = Object.keys(monthMap).find(key => monthMap[key] === prevMonthIndex);
-                        prevDateRangeLabel = `(01 ${prevMonthName} - ${String(maxDay).padStart(2, '0')} ${prevMonthName})`;
+                        prevDateRangeLabel = `01 ${prevMonthName} - ${String(maxDay).padStart(2, '0')} ${prevMonthName}`;
 
-                        // Filter Data for Prev Month (Up to maxDay)
                         const prevPreProd = data.preProduction ? data.preProduction.filter(i => {
                             if (!i.date || !i.date.startsWith(prevMonthPrefix)) return false;
-                            const day = parseInt(i.date.split('-')[2]);
-                            return day <= maxDay;
+                            return parseInt(i.date.split('-')[2]) <= maxDay;
                         }) : [];
 
                         const prevPostProd = data.postProduction ? data.postProduction.filter(i => {
                             if (!i.date || !i.date.startsWith(prevMonthPrefix)) return false;
-                            const day = parseInt(i.date.split('-')[2]);
-                            return day <= maxDay;
+                            return parseInt(i.date.split('-')[2]) <= maxDay;
                         }) : [];
 
                         if (prevPreProd.length > 0 && prevPostProd.length > 0) {
                             const prevInput = prevPreProd.reduce((sum, item) => sum + item.weight, 0);
                             const prevOutput = prevPostProd.reduce((sum, item) => sum + item.weight, 0);
                             const prevEff = prevInput > 0 ? (prevOutput / prevInput) * 100 : 0;
-                            const currEff = parseFloat(efficiency); // Assuming 'efficiency' is string from main scope
+                            const currEff = parseFloat(efficiency);
 
                             prevEfficiencyVal = prevEff.toFixed(1);
                             efficiencyDiff = (currEff - prevEff).toFixed(1);
                         }
                     }
 
-                    return (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-                            {/* Today - Prioritized First */}
-                            {renderSection(realTimeStats.today, "Today's Performance", <Zap size={18} />, '#60a5fa', 'rgba(37, 99, 235, 0.05)')}
+                    const periodCards = [
+                        {
+                            key: 'today',
+                            title: 'Today',
+                            dateLabel: cleanRange(realTimeStats.today.dateRangeLabel),
+                            icon: Zap,
+                            accent: '#60a5fa',
+                            bgTint: 'rgba(37, 99, 235, 0.06)',
+                            input: realTimeStats.today.input,
+                            output: realTimeStats.today.output,
+                            efficiency: realTimeStats.today.efficiency,
+                            inputBreakdown: realTimeStats.today.inputBreakdown,
+                            outputBreakdown: realTimeStats.today.outputBreakdown,
+                            isToday: true
+                        },
+                        {
+                            key: 'yesterday',
+                            title: 'Previous Day',
+                            dateLabel: cleanRange(realTimeStats.yesterday.dateRangeLabel),
+                            icon: Clock,
+                            accent: '#fbbf24',
+                            bgTint: 'rgba(245, 158, 11, 0.04)',
+                            input: realTimeStats.yesterday.input,
+                            output: realTimeStats.yesterday.output,
+                            efficiency: realTimeStats.yesterday.efficiency,
+                            inputBreakdown: realTimeStats.yesterday.inputBreakdown,
+                            outputBreakdown: realTimeStats.yesterday.outputBreakdown
+                        },
+                        {
+                            key: 'weekly',
+                            title: 'Weekly (7d)',
+                            dateLabel: cleanRange(realTimeStats.weekly.dateRangeLabel),
+                            icon: Factory,
+                            accent: '#34d399',
+                            bgTint: 'rgba(16, 185, 129, 0.04)',
+                            input: realTimeStats.weekly.input,
+                            output: realTimeStats.weekly.output,
+                            efficiency: realTimeStats.weekly.efficiency,
+                            inputBreakdown: realTimeStats.weekly.inputBreakdown,
+                            outputBreakdown: realTimeStats.weekly.outputBreakdown
+                        },
+                        {
+                            key: 'overall',
+                            title: selectedMonth === 'Overall' ? 'Overall' : `${selectedMonth.split(' ')[0]} Overall`,
+                            dateLabel: overallRange,
+                            icon: TrendingUp,
+                            accent: '#a78bfa',
+                            bgTint: 'rgba(139, 92, 246, 0.05)',
+                            input: totalPreProd,
+                            output: totalOutput,
+                            efficiency: efficiency,
+                            inputBreakdown: inputBreakdown,
+                            outputBreakdown: outputBreakdown,
+                            momDiff: efficiencyDiff,
+                            prevEff: prevEfficiencyVal,
+                            prevRange: prevDateRangeLabel
+                        }
+                    ];
 
-                            {/* Previous Day */}
-                            {renderSection(realTimeStats.yesterday, "Previous Day's Performance", <Clock size={18} />, '#fbbf24')}
+                    const MAX_INLINE_ITEMS = 3;
 
-                            {/* Weekly - Last 7 Days */}
-                            {renderSection(realTimeStats.weekly, "Weekly Performance", <Factory size={18} />, '#34d399')}
+                    const toggleCardExpand = (cardKey) => {
+                        setExpandedPerfCards(prev => ({ ...prev, [cardKey]: !prev[cardKey] }));
+                    };
 
-                            {/* Overall Performance (Using Stats from props/main scope) */}
-                            <div style={{ backgroundColor: 'var(--glass-highlight)', borderRadius: '1rem', padding: '1.5rem', border: '1px solid var(--glass-border)' }}>
-                                <h5 style={{ fontSize: '0.9rem', color: '#a78bfa', marginBottom: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem', textTransform: 'uppercase' }}>
-                                    <TrendingUp size={18} /> Overall Performance
-                                    {overallRange && <span style={{ opacity: 0.7, fontWeight: 400, marginLeft: '0.25rem' }}>{overallRange}</span>}
-                                </h5>
-                                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1.5rem' }}>
-                                    <MetricCard
-                                        title="Production Input"
-                                        value={renderBreakdownValue(inputBreakdown, totalPreProd, '#a78bfa')}
-                                        subtext="Used in Production"
-                                        icon={Package}
-                                        trend="neutral"
-                                    />
-                                    <MetricCard
-                                        title="Total Output"
-                                        value={renderBreakdownValue(outputBreakdown, totalOutput, '#34d399')}
-                                        subtext="Finished Goods"
-                                        icon={Factory}
-                                        trend="up"
-                                    />
-                                    <MetricCard
-                                        title="Efficiency"
-                                        value={`${efficiency}%`}
-                                        subtext={
-                                            efficiencyDiff !== null
-                                                ? <div style={{ display: 'flex', flexDirection: 'column', gap: '0.1rem' }}>
-                                                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: parseFloat(efficiencyDiff) >= 0 ? '#34d399' : '#f43f5e', fontWeight: 700, fontSize: '0.9rem' }}>
-                                                        {parseFloat(efficiencyDiff) > 0 ? <TrendingUp size={14} /> : <TrendingUp size={14} style={{ transform: 'scaleY(-1)' }} />}
-                                                        {parseFloat(efficiencyDiff) > 0 ? '+' : ''}{efficiencyDiff}% vs Last Month
-                                                    </span>
-                                                    <span style={{ opacity: 0.6, fontSize: '0.75rem', fontWeight: 400 }}>
-                                                        {prevDateRangeLabel} : {prevEfficiencyVal}%
-                                                    </span>
-                                                </div>
-                                                : "Conversion Rate"
-                                        }
-                                        icon={AlertCircle}
-                                        trend={parseFloat(efficiency) > 90 ? "up" : "down"}
-                                    />
+                    const renderMiniBreakdown = (label, items, dotColor, isExpanded) => {
+                        const list = items || [];
+                        const visible = isExpanded ? list : list.slice(0, MAX_INLINE_ITEMS);
+                        const hiddenCount = Math.max(0, list.length - MAX_INLINE_ITEMS);
+
+                        return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                                <div style={{
+                                    fontSize: '0.64rem',
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.4px',
+                                    color: 'var(--text-secondary)',
+                                    fontWeight: 700,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.3rem',
+                                    marginBottom: '0.08rem'
+                                }}>
+                                    <span style={{ width: 5, height: 5, borderRadius: '50%', background: dotColor, display: 'inline-block' }} />
+                                    {label}
                                 </div>
+                                {visible.length > 0 ? visible.map(([name, weight]) => (
+                                    <div key={name} style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'baseline',
+                                        gap: '0.4rem',
+                                        fontSize: '0.75rem',
+                                        lineHeight: 1.35
+                                    }}>
+                                        <span
+                                            title={name}
+                                            style={{
+                                                color: 'var(--text-secondary)',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                                whiteSpace: 'nowrap',
+                                                minWidth: 0
+                                            }}
+                                        >
+                                            {name}
+                                        </span>
+                                        <span style={{ color: 'var(--text-primary)', fontWeight: 600, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                                            {fmtKg(weight)} kg
+                                        </span>
+                                    </div>
+                                )) : (
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', opacity: 0.6 }}>—</div>
+                                )}
+                                {hiddenCount > 0 && !isExpanded && (
+                                    <span style={{ fontSize: '0.67rem', color: dotColor, fontWeight: 600, opacity: 0.9 }}>
+                                        +{hiddenCount} more
+                                    </span>
+                                )}
                             </div>
+                        );
+                    };
+
+                    return (
+                        <div style={{
+                            display: 'grid',
+                            gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(240px, 1fr))',
+                            gap: '0.9rem',
+                            alignItems: 'stretch'
+                        }}>
+                            {periodCards.map(card => {
+                                const IconComp = card.icon;
+                                const effNum = parseFloat(card.efficiency) || 0;
+                                const hasData = (card.input || 0) > 0 || (card.output || 0) > 0;
+                                const effColor = !hasData
+                                    ? '#94a3b8'
+                                    : effNum >= 90
+                                        ? '#34d399'
+                                        : effNum >= 60
+                                            ? '#fbbf24'
+                                            : '#f43f5e';
+                                const effBg = !hasData
+                                    ? 'rgba(148, 163, 184, 0.12)'
+                                    : effNum >= 90
+                                        ? 'rgba(16, 185, 129, 0.14)'
+                                        : effNum >= 60
+                                            ? 'rgba(245, 158, 11, 0.14)'
+                                            : 'rgba(244, 63, 94, 0.14)';
+                                const barPct = hasData ? Math.min(100, Math.max(4, effNum)) : 0;
+                                const isExpanded = Boolean(expandedPerfCards[card.key]);
+                                const hasOverflow =
+                                    (card.inputBreakdown?.length || 0) > MAX_INLINE_ITEMS ||
+                                    (card.outputBreakdown?.length || 0) > MAX_INLINE_ITEMS;
+
+                                return (
+                                    <div
+                                        key={card.key}
+                                        style={{
+                                            background: card.bgTint,
+                                            borderRadius: '0.85rem',
+                                            padding: '0.95rem',
+                                            border: '1px solid var(--glass-border)',
+                                            borderTop: `3px solid ${card.accent}`,
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.7rem',
+                                            minWidth: 0
+                                        }}
+                                    >
+                                        {/* Row 1: Period Header & Efficiency Pill */}
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                                            <div style={{ minWidth: 0 }}>
+                                                <div style={{
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.35rem',
+                                                    color: card.accent,
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: 800,
+                                                    textTransform: 'uppercase',
+                                                    letterSpacing: '0.35px'
+                                                }}>
+                                                    <IconComp size={14} />
+                                                    <span>{card.title}</span>
+                                                </div>
+                                                {card.dateLabel && (
+                                                    <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: '0.12rem', opacity: 0.85 }}>
+                                                        {card.dateLabel}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.18rem', flexShrink: 0 }}>
+                                                <span
+                                                    title="Conversion Efficiency (Output ÷ Input)"
+                                                    style={{
+                                                        padding: '0.18rem 0.5rem',
+                                                        borderRadius: '999px',
+                                                        background: effBg,
+                                                        border: `1px solid ${effColor}44`,
+                                                        color: effColor,
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 800,
+                                                        fontVariantNumeric: 'tabular-nums',
+                                                        lineHeight: 1.2
+                                                    }}
+                                                >
+                                                    {hasData ? `${card.efficiency}%` : '0%'}
+                                                </span>
+                                                {card.momDiff !== undefined && card.momDiff !== null && (
+                                                    <span
+                                                        title={`Last month (${card.prevRange}): ${card.prevEff}%`}
+                                                        style={{
+                                                            fontSize: '0.65rem',
+                                                            fontWeight: 700,
+                                                            color: parseFloat(card.momDiff) >= 0 ? '#34d399' : '#f43f5e',
+                                                            whiteSpace: 'nowrap'
+                                                        }}
+                                                    >
+                                                        {parseFloat(card.momDiff) > 0 ? '↗ +' : parseFloat(card.momDiff) < 0 ? '↘ ' : ''}
+                                                        {card.momDiff}% MoM
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Row 2: Compact Input → Output Flow + Mini Conversion Bar */}
+                                        <div style={{
+                                            background: 'rgba(15, 23, 42, 0.35)',
+                                            borderRadius: '0.6rem',
+                                            padding: '0.55rem 0.7rem',
+                                            border: '1px solid rgba(255,255,255,0.05)'
+                                        }}>
+                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: '0.45rem' }}>
+                                                <div>
+                                                    <div style={{ fontSize: '0.62rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>Input</div>
+                                                    <div style={{ fontSize: '1.08rem', fontWeight: 800, color: hasData ? card.accent : 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                                                        {fmtKg(card.input)} <span style={{ fontSize: '0.72rem', fontWeight: 600, opacity: 0.75 }}>kg</span>
+                                                    </div>
+                                                </div>
+                                                <ArrowRight size={14} color="var(--text-secondary)" style={{ opacity: 0.55 }} />
+                                                <div style={{ textAlign: 'right' }}>
+                                                    <div style={{ fontSize: '0.62rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: 700 }}>Output</div>
+                                                    <div style={{ fontSize: '1.08rem', fontWeight: 800, color: hasData ? '#34d399' : 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                                                        {fmtKg(card.output)} <span style={{ fontSize: '0.72rem', fontWeight: 600, opacity: 0.75 }}>kg</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div style={{
+                                                marginTop: '0.45rem',
+                                                height: '4px',
+                                                borderRadius: '999px',
+                                                background: 'rgba(255,255,255,0.07)',
+                                                overflow: 'hidden'
+                                            }}>
+                                                <div style={{
+                                                    width: `${barPct}%`,
+                                                    height: '100%',
+                                                    borderRadius: '999px',
+                                                    background: effColor,
+                                                    transition: 'width 0.35s ease'
+                                                }} />
+                                            </div>
+                                        </div>
+
+                                        {/* Row 3: Inline Material Breakdowns (or Clean Empty State) */}
+                                        {hasData ? (
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', flex: 1 }}>
+                                                {renderMiniBreakdown('Raw Material Used', card.inputBreakdown, card.accent, isExpanded)}
+                                                <div style={{ borderTop: '1px dashed rgba(255,255,255,0.08)' }} />
+                                                {renderMiniBreakdown('Finished Goods', card.outputBreakdown, '#34d399', isExpanded)}
+
+                                                {hasOverflow && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => toggleCardExpand(card.key)}
+                                                        style={{
+                                                            marginTop: 'auto',
+                                                            alignSelf: 'flex-start',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '0.25rem',
+                                                            background: 'rgba(255,255,255,0.04)',
+                                                            border: '1px solid var(--glass-border)',
+                                                            borderRadius: '0.4rem',
+                                                            padding: '0.2rem 0.5rem',
+                                                            color: card.accent,
+                                                            fontSize: '0.68rem',
+                                                            fontWeight: 700,
+                                                            cursor: 'pointer'
+                                                        }}
+                                                    >
+                                                        {isExpanded ? (
+                                                            <>Show less <ChevronUp size={12} /></>
+                                                        ) : (
+                                                            <>Show all materials <ChevronDown size={12} /></>
+                                                        )}
+                                                    </button>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <div style={{
+                                                flex: 1,
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                textAlign: 'center',
+                                                padding: '0.85rem 0.5rem',
+                                                gap: '0.5rem',
+                                                color: 'var(--text-secondary)',
+                                                fontSize: '0.76rem'
+                                            }}>
+                                                <span style={{ opacity: 0.75 }}>
+                                                    No production logged {card.isToday ? 'today yet' : 'for this period'}.
+                                                </span>
+                                                {card.isToday && canAddEntry && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowDailyEntry(true)}
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '0.3rem',
+                                                            padding: '0.32rem 0.7rem',
+                                                            borderRadius: '0.45rem',
+                                                            background: 'rgba(96, 165, 250, 0.14)',
+                                                            border: '1px solid rgba(96, 165, 250, 0.35)',
+                                                            color: '#60a5fa',
+                                                            fontSize: '0.72rem',
+                                                            fontWeight: 700,
+                                                            cursor: 'pointer'
+                                                        }}
+                                                    >
+                                                        <Plus size={13} /> Log Today's Entry
+                                                    </button>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {/* Optional MoM Footer on Overall */}
+                                        {card.prevEff !== undefined && card.prevEff !== null && (
+                                            <div style={{
+                                                marginTop: 'auto',
+                                                paddingTop: '0.45rem',
+                                                borderTop: '1px solid rgba(255,255,255,0.06)',
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                fontSize: '0.67rem',
+                                                color: 'var(--text-secondary)'
+                                            }}>
+                                                <span>Prev ({card.prevRange})</span>
+                                                <strong style={{ color: 'var(--text-primary)' }}>{card.prevEff}%</strong>
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })}
                         </div>
                     );
                 })()}

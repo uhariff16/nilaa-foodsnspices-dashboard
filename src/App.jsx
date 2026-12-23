@@ -1,16 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import FileUpload from './components/FileUpload';
 import Dashboard from './components/Dashboard';
-import AdminPanel from './components/admin/AdminPanel';
-import Login from './components/Login';
-import ResetPassword from './components/ResetPassword';
-import AttendancePage from './components/AttendancePage';
-import RnDDashboard from './components/rnd/RnDDashboard';
 import { supabase } from './lib/supabaseClient';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { fetchMonthlyClosingState } from './utils/monthlyClosingUtils';
+
+// Route-level code splitting so home Dashboard never downloads Admin, Attendance (ExcelJS), or R&D bundles
+const AdminPanel = lazy(() => import('./components/admin/AdminPanel'));
+const Login = lazy(() => import('./components/Login'));
+const ResetPassword = lazy(() => import('./components/ResetPassword'));
+const AttendancePage = lazy(() => import('./components/AttendancePage'));
+const RnDDashboard = lazy(() => import('./components/rnd/RnDDashboard'));
+
+const RouteFallback = () => (
+    <div style={{ minHeight: '100vh', background: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#cbd5e1', fontSize: '1rem', fontWeight: 600 }}>
+        Loading module...
+    </div>
+);
 
 
 // Error Boundary Component
@@ -104,7 +111,7 @@ const ProtectedRoute = ({ children, adminOnly = false, attendanceOnly = false, d
 // Main App Logic (Dashboard + Data Loading)
 const DashboardLayout = () => {
     const [data, setData] = useState({ transactions: [], items: [], attendance: [] });
-    const [productionData, setProductionData] = useState({ stockIn: [], preProduction: [], postProduction: [] });
+    const [productionData, setProductionData] = useState({ stockIn: [], preProduction: [], postProduction: [], adjustments: [] });
     const [purchaseData, setPurchaseData] = useState([]);
     const [supplierPayments, setSupplierPayments] = useState([]);
     const [monthlyClosings, setMonthlyClosings] = useState({ closingsByMonth: {}, closedMonths: [], tableReady: true });
@@ -124,39 +131,77 @@ const DashboardLayout = () => {
         }
     }, [isAdminParam, navigate]);
 
-    const fetchAllRows = async (table, select = '*', orderBy = 'date', ascending = false) => {
-        let allRows = [];
-        let from = 0;
+    // Fast parallel PK-indexed pagination (avoids slow multi-page sequential OFFSET sorts on date)
+    const fetchAllRows = async (table, select = '*', sortByDate = 'desc', concurrency = 8) => {
         const batchSize = 1000;
-        
-        // Safety: If orderBy is 'date', check if it exists or fallback to id
-        let sortCol = orderBy;
-        
-        while (true) {
-            let query = supabase.from(table).select(select);
-            if (sortCol) {
-                query = query.order(sortCol, { ascending });
-            }
-            const { data, error } = await query.range(from, from + batchSize - 1);
-            
-            if (error) {
-                // If 'date' column doesn't exist, retry once without sorting
-                if (error.code === '42703' && sortCol === 'date') {
-                    console.warn(`Column 'date' missing in ${table}, retrying without sort.`);
-                    sortCol = null;
-                    continue; 
+        const buildQuery = (withCount = false) => {
+            let q = supabase.from(table).select(select, withCount ? { count: 'exact' } : undefined);
+            q = q.order('id', { ascending: true });
+            return q;
+        };
+
+        // Page 0 + exact total row count in a single round-trip
+        const { data: firstPage, count, error: firstErr } = await buildQuery(true).range(0, batchSize - 1);
+        if (firstErr) {
+            // Fallback for tables without an 'id' column
+            if (firstErr.code === '42703') {
+                let allRows = [];
+                let from = 0;
+                while (true) {
+                    const { data, error } = await supabase.from(table).select(select).range(from, from + batchSize - 1);
+                    if (error) throw error;
+                    allRows = allRows.concat(data || []);
+                    if (!data || data.length < batchSize) break;
+                    from += batchSize;
                 }
-                throw error;
+                return allRows;
             }
-            allRows = [...allRows, ...data];
-            if (data.length < batchSize) break;
-            from += batchSize;
+            throw firstErr;
+        }
+
+        const total = Number(count || firstPage?.length || 0);
+        if (!firstPage || firstPage.length < batchSize || total <= batchSize) {
+            const rows = firstPage || [];
+            if (sortByDate) {
+                rows.sort((a, b) => sortByDate === 'asc'
+                    ? String(a.date || '').localeCompare(String(b.date || ''))
+                    : String(b.date || '').localeCompare(String(a.date || ''))
+                );
+            }
+            return rows;
+        }
+
+        const offsets = [];
+        for (let from = batchSize; from < total; from += batchSize) {
+            offsets.push(from);
+        }
+
+        const pages = new Array(offsets.length);
+        let cursor = 0;
+        const worker = async () => {
+            while (cursor < offsets.length) {
+                const idx = cursor++;
+                const from = offsets[idx];
+                const { data, error } = await buildQuery(false).range(from, from + batchSize - 1);
+                if (error) throw error;
+                pages[idx] = data || [];
+            }
+        };
+
+        await Promise.all(Array.from({ length: Math.min(concurrency, offsets.length) }, worker));
+        const allRows = firstPage.concat(...pages);
+
+        if (sortByDate) {
+            allRows.sort((a, b) => sortByDate === 'asc'
+                ? String(a.date || '').localeCompare(String(b.date || ''))
+                : String(b.date || '').localeCompare(String(a.date || ''))
+            );
         }
         return allRows;
     };
 
     const splitProductionLogs = (logs) => {
-        const newProdData = { stockIn: [], preProduction: [], postProduction: [] };
+        const newProdData = { stockIn: [], preProduction: [], postProduction: [], adjustments: [] };
         (logs || []).forEach(log => {
             // [STAGE 3D] Filter approved soft-deleted records from operational state
             if (log.status === 'approved_deleted' || log.is_deleted) return;
@@ -174,13 +219,19 @@ const DashboardLayout = () => {
             if (log.type === 'stock_in') newProdData.stockIn.push(entry);
             else if (log.type === 'usage') newProdData.preProduction.push(entry);
             else if (log.type === 'production') newProdData.postProduction.push(entry);
+            else if (log.type === 'adjustment') newProdData.adjustments.push(entry);
         });
         return newProdData;
     };
 
     const refreshProductionLogs = async () => {
         try {
-            const allLogs = await fetchAllRows('production_logs', '*', 'date', true);
+            const allLogs = await fetchAllRows(
+                'production_logs',
+                'id, date, created_at, type, material, weight, remarks, status, is_deleted, is_reconciliation_managed',
+                'asc',
+                6
+            );
             setProductionData(splitProductionLogs(allLogs));
         } catch (error) {
             console.error("Production Logs Refresh Error:", error);
@@ -188,15 +239,29 @@ const DashboardLayout = () => {
     };
 
     const loadData = async () => {
-        console.log("Starting Optimized loadData (Parallel)...");
         setLoading(true);
         try {
-            // Parallel fetch with individual error handling
+            // Parallel fetch with narrow column projections & PK-indexed concurrent pagination
             const [allTxns, allLogs, allAttendance, allItemMaster, closingState] = await Promise.all([
-                fetchAllRows('transactions', '*', 'date', false).catch(e => { console.error("Txns Fetch Error:", e); return []; }),
-                fetchAllRows('production_logs', '*', 'date', true).catch(e => { console.error("Logs Fetch Error:", e); return []; }),
-                fetchAllRows('employee_attendance', '*', 'date', false).catch(e => { console.error("Attendance Fetch Error:", e); return []; }),
-                fetchAllRows('item_master', '*', null).catch(e => { console.error("ItemMaster Fetch Error:", e); return []; }),
+                fetchAllRows(
+                    'transactions',
+                    'id, date, created_at, amount, payment_mode, item_name, profit, customer_name, invoice_no, quantity',
+                    'desc',
+                    8
+                ).catch(e => { console.error("Txns Fetch Error:", e); return []; }),
+                fetchAllRows(
+                    'production_logs',
+                    'id, date, created_at, type, material, weight, remarks, status, is_deleted, is_reconciliation_managed',
+                    'asc',
+                    6
+                ).catch(e => { console.error("Logs Fetch Error:", e); return []; }),
+                fetchAllRows(
+                    'employee_attendance',
+                    'id, date, daily_wage',
+                    'desc',
+                    4
+                ).catch(e => { console.error("Attendance Fetch Error:", e); return []; }),
+                fetchAllRows('item_master', 'id, name, category', null, 1).catch(e => { console.error("ItemMaster Fetch Error:", e); return []; }),
                 fetchMonthlyClosingState().catch(e => { console.error("Monthly Closings Fetch Error:", e); return { closingsByMonth: {}, closedMonths: [], tableReady: false }; })
             ]);
             setMonthlyClosings(closingState);
@@ -281,9 +346,10 @@ const DashboardLayout = () => {
 
     const handleProductionData = (pData) => {
         setProductionData(prev => ({
-            stockIn: [...prev.stockIn, ...pData.stockIn],
-            preProduction: [...prev.preProduction, ...pData.preProduction],
-            postProduction: [...prev.postProduction, ...pData.postProduction]
+            stockIn: [...(prev.stockIn || []), ...(pData.stockIn || [])],
+            preProduction: [...(prev.preProduction || []), ...(pData.preProduction || [])],
+            postProduction: [...(prev.postProduction || []), ...(pData.postProduction || [])],
+            adjustments: [...(prev.adjustments || []), ...(pData.adjustments || [])]
         }));
     };
 
@@ -334,7 +400,8 @@ const App = () => {
             <AuthProvider>
                 <Router>
                     <ErrorBoundary>
-                        <Routes>
+                        <Suspense fallback={<RouteFallback />}>
+                            <Routes>
                             <Route path="/login" element={<Login />} />
                             <Route path="/reset-password" element={<ResetPassword />} />
                             <Route
@@ -369,7 +436,8 @@ const App = () => {
                                     </ProtectedRoute>
                                 }
                             />
-                        </Routes>
+                            </Routes>
+                        </Suspense>
                     </ErrorBoundary>
                 </Router>
             </AuthProvider>

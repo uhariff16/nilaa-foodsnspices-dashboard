@@ -1,33 +1,36 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import * as XLSX from 'xlsx';
 import SummaryCards, { Card } from './SummaryCards';
 import Charts from './Charts';
 import ItemAnalysis from './ItemAnalysis';
-import ProductionDashboard from './ProductionDashboard';
-import TimeAttendance from './TimeAttendance';
-import ProcurementDashboard from './ProcurementDashboard';
-import StockDashboard from './StockDashboard';
 import TransactionTable from './TransactionTable';
 import SalesSummaryTable from './SalesSummaryTable';
-
-
 import { Menu, RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown, Lock } from 'lucide-react';
 import { isoDateToMonthYear } from '../utils/monthlyClosingUtils';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import CostSimulator from './CostSimulator'; // [NEW]
-import YearlyAnalysis from './YearlyAnalysis';
-import BatchManager from './BatchManager';
 import logo from '../assets/logo.png'; // Import logo
-import MobileDashboard from './mobile/MobileDashboard';
 import { supabase } from '../lib/supabaseClient';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
-import CustomerInsights from './CustomerInsights';
-import InvestmentsDashboard from './InvestmentsDashboard';
 import PurchasePendingWidget from './PurchasePendingWidget';
 import TransactionAmendmentBanner from './TransactionAmendmentBanner';
+
+// Lazy-load heavy non-Overview tab modules so Overview paints immediately
+const ProductionDashboard = lazy(() => import('./ProductionDashboard'));
+const ProcurementDashboard = lazy(() => import('./ProcurementDashboard'));
+const StockDashboard = lazy(() => import('./StockDashboard'));
+const CostSimulator = lazy(() => import('./CostSimulator'));
+const YearlyAnalysis = lazy(() => import('./YearlyAnalysis'));
+const BatchManager = lazy(() => import('./BatchManager'));
+const CustomerInsights = lazy(() => import('./CustomerInsights'));
+const InvestmentsDashboard = lazy(() => import('./InvestmentsDashboard'));
+
+const TabLoadingFallback = () => (
+    <div className="glass-panel" style={{ padding: '3rem 1.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>
+        Loading module...
+    </div>
+);
 
 const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -344,7 +347,7 @@ const Dashboard = (props) => {
 
     useEffect(() => {
         fetchAlertDetails();
-    }, [props.data]);
+    }, []);
 
 
 
@@ -433,23 +436,21 @@ const Dashboard = (props) => {
 
     const fetchBankReconciliationData = async () => {
         try {
-            // 1. Fetch Customer Receivables
-            const { data: recData, error: recError } = await supabase.from('customer_receivables').select('balance_due');
-            if (!recError && recData) {
-                const totalRec = recData.reduce((sum, r) => sum + (parseFloat(r.balance_due) || 0), 0);
+            const [recRes, stkRes, payRes] = await Promise.all([
+                supabase.from('customer_receivables').select('balance_due'),
+                supabase.from('profit_stakeholders').select('id, name, default_percent, is_active, color'),
+                supabase.from('profit_payouts').select('id, stakeholder_id, month_year, amount, status, paid_at')
+            ]);
+
+            if (!recRes.error && recRes.data) {
+                const totalRec = recRes.data.reduce((sum, r) => sum + (parseFloat(r.balance_due) || 0), 0);
                 setCustomerBalanceTotal(totalRec);
             }
-
-            // 2. Fetch Profit Stakeholders
-            const { data: stakeholdersData } = await supabase.from('profit_stakeholders').select('*');
-            if (stakeholdersData) {
-                setProfitStakeholders(stakeholdersData);
+            if (!stkRes.error && stkRes.data) {
+                setProfitStakeholders(stkRes.data);
             }
-
-            // 3. Fetch Profit Payouts
-            const { data: payoutsData } = await supabase.from('profit_payouts').select('*');
-            if (payoutsData) {
-                setProfitPayouts(payoutsData);
+            if (!payRes.error && payRes.data) {
+                setProfitPayouts(payRes.data);
             }
         } catch (err) {
             console.error("Error fetching bank reconciliation data:", err);
@@ -765,6 +766,112 @@ const Dashboard = (props) => {
 
     const totalDiscounts = filteredDiscounts.reduce((sum, d) => sum + parseFloat(d.discount_amount || 0), 0);
     const salesRevenue = grossSalesRevenue - totalReturns - totalDiscounts;
+
+    // [NEW] Same-Date Month-over-Month Sales Pace Comparison (Current MTD vs Previous Month Same Date)
+    const salesMomComparison = React.useMemo(() => {
+        if (!selectedMonth || selectedMonth === 'Overall') return null;
+        const mNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const [selMStr, selYStr] = selectedMonth.split(' ');
+        const selMIdx = mNames.indexOf(selMStr);
+        const selY = Number(selYStr);
+        if (selMIdx === -1 || !selY) return null;
+
+        const prevMIdx = selMIdx === 0 ? 11 : selMIdx - 1;
+        const prevY = selMIdx === 0 ? selY - 1 : selY;
+        const prevMStr = mNames[prevMIdx];
+
+        const now = new Date();
+        const isCurrCalMonth = now.getMonth() === selMIdx && now.getFullYear() === selY;
+        const daysInSel = new Date(selY, selMIdx + 1, 0).getDate();
+        const daysInPrev = new Date(prevY, prevMIdx + 1, 0).getDate();
+        const cutoffDay = isCurrCalMonth ? Math.min(now.getDate(), daysInSel) : daysInSel;
+        const prevCutoffDay = isCurrCalMonth ? Math.min(cutoffDay, daysInPrev) : daysInPrev;
+
+        const excludedKw = ['subtotal', 'sub total', 'taxable', 'net amount', 'gross amount', 'round off', 'rounded off', 'roundoff', 'gst', 'total'];
+        const parseYMD = (dStr) => {
+            if (!dStr) return null;
+            const s = String(dStr).trim();
+            if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+                const [y, m, d] = s.substring(0, 10).split('-').map(Number);
+                return { y, mIdx: m - 1, d };
+            }
+            const parts = s.split(' ');
+            if (parts.length >= 3 && mNames.includes(parts[1])) {
+                return { y: Number(parts[2]), mIdx: mNames.indexOf(parts[1]), d: Number(parts[0]) };
+            }
+            return null;
+        };
+
+        let currMtdSales = 0;
+        let prevMtdSales = 0;
+        let currDaySales = 0;
+        let prevDaySales = 0;
+
+        (data.transactions || []).forEach(t => {
+            const invStr = String(t.invoiceNo || '').trim().toUpperCase();
+            if (invStr.startsWith('INV-MISSING-')) return;
+            const parsed = parseYMD(t.parsedDate);
+            if (!parsed) return;
+
+            const isCurr = parsed.y === selY && parsed.mIdx === selMIdx && parsed.d <= cutoffDay;
+            const isPrev = parsed.y === prevY && parsed.mIdx === prevMIdx && parsed.d <= prevCutoffDay;
+            if (!isCurr && !isPrev) return;
+
+            const type = String(t.parsedType || '').toLowerCase().trim();
+            if (type === 'sales summary' || type === 'profitsummary' || type === 'invoice total') return;
+            const amt = Math.abs(parseFloat(t.parsedAmount || 0) || 0);
+
+            let delta = 0;
+            if (type === 'sales return') {
+                delta = -amt;
+            } else if (type.includes('sale') || type.includes('income') || type.includes('revenue')) {
+                const desc = String(t.originalDesc || '').toLowerCase();
+                const isCreditNote = desc.includes('credit note') || desc.includes('return') || desc.includes('refund') || desc.includes('cn');
+                if (!isCreditNote && excludedKw.some(k => desc.includes(k))) return;
+                delta = amt;
+            } else {
+                return;
+            }
+
+            if (isCurr) {
+                currMtdSales += delta;
+                if (parsed.d === cutoffDay) currDaySales += delta;
+            } else if (isPrev) {
+                prevMtdSales += delta;
+                if (parsed.d === prevCutoffDay) prevDaySales += delta;
+            }
+        });
+
+        (invoiceDiscounts || []).forEach(disc => {
+            const parsed = parseYMD(disc.discount_date);
+            if (!parsed) return;
+            const amt = parseFloat(disc.discount_amount || 0) || 0;
+            if (parsed.y === selY && parsed.mIdx === selMIdx && parsed.d <= cutoffDay) {
+                currMtdSales -= amt;
+                if (parsed.d === cutoffDay) currDaySales -= amt;
+            } else if (parsed.y === prevY && parsed.mIdx === prevMIdx && parsed.d <= prevCutoffDay) {
+                prevMtdSales -= amt;
+                if (parsed.d === prevCutoffDay) prevDaySales -= amt;
+            }
+        });
+
+        if (prevMtdSales <= 0) return null;
+        const diffPct = ((currMtdSales - prevMtdSales) / prevMtdSales) * 100;
+        const dd = String(cutoffDay).padStart(2, '0');
+        const prevDd = String(prevCutoffDay).padStart(2, '0');
+
+        return {
+            currMtdSales,
+            prevMtdSales,
+            diffPct,
+            currRangeLabel: isCurrCalMonth ? `1–${cutoffDay} ${selMStr}` : selMStr,
+            prevRangeLabel: isCurrCalMonth ? `${prevMStr} 1–${prevCutoffDay}` : prevMStr,
+            sameDayLabel: isCurrCalMonth ? `${dd} ${selMStr}` : null,
+            prevSameDayLabel: isCurrCalMonth ? `${prevDd} ${prevMStr}` : null,
+            currDaySales,
+            prevDaySales
+        };
+    }, [data.transactions, invoiceDiscounts, selectedMonth]);
 
     // [NEW] Calculate matched invoice data for the discount form
     const matchedInvoiceData = React.useMemo(() => {
@@ -1083,8 +1190,9 @@ const Dashboard = (props) => {
         return Object.values(map);
     };
 
-    const handleDownloadReport = () => {
+    const handleDownloadReport = async () => {
         try {
+            const XLSX = await import('xlsx');
             const wb = XLSX.utils.book_new();
 
             // 1. Overview Sheet (Filtered)
@@ -1275,7 +1383,9 @@ const Dashboard = (props) => {
         let rawOpenStockKG = 0;
         let processedOpenStockKG = 0;
         let openStockDetails = [];
-        let inputKG = 0; // [NEW] Define at top level of memo
+        let inputKG = 0; // Total production input (Raw + Re-used Processed)
+        let rawInputKG = 0; // Raw material consumed in production
+        let processedInputKG = 0; // Processed/Peeled stock re-used in production
 
 
         // New: Aggregation Maps
@@ -1343,7 +1453,7 @@ const Dashboard = (props) => {
                 }
             });
 
-            // 1.1 Production Input (Total Work Basis)
+            // 1.1 Production Input (Total Work Basis — split Raw vs Re-used Processed)
             if (props.productionData.preProduction) {
                 props.productionData.preProduction.forEach(item => {
                     if (item.date && item.date.startsWith(targetPrefix)) {
@@ -1351,6 +1461,14 @@ const Dashboard = (props) => {
                         inputKG += weight;
 
                         const matName = (item.material || 'Production Input').trim();
+                        const matUpper = matName.toUpperCase();
+                        const isProcessedInput = matUpper.includes('PEELED') || matUpper.includes('PROCESSED') || matUpper.includes('PASTE');
+                        if (isProcessedInput) {
+                            processedInputKG += weight;
+                        } else {
+                            rawInputKG += weight;
+                        }
+
                         if (!productionInputMap[matName]) productionInputMap[matName] = 0;
                         productionInputMap[matName] += weight;
                     }
@@ -1487,7 +1605,9 @@ const Dashboard = (props) => {
 
         return {
             procurement: procKG,
-            productionInput: inputKG, // [NEW]
+            productionInput: inputKG,
+            rawProductionInput: rawInputKG,
+            processedProductionInput: processedInputKG,
             production: prodKG,
             sales: salesQty,
             rawOpeningStock: rawOpenStockKG,
@@ -1594,15 +1714,42 @@ const Dashboard = (props) => {
             }
         };
 
+        // In 'Overall' mode, only count Opening Stock from the earliest month in the selected year
+        let earliestOSMonthForStocks = null;
+        if (selectedMonth === 'Overall') {
+            const osDates = (props.productionData?.stockIn || [])
+                .filter(item => {
+                    const nm = (item.material || item.item || '').trim().toUpperCase();
+                    const isOS = nm.startsWith('OS') || nm.startsWith('O.S') || nm.includes('OPENING') || nm.includes('B/F');
+                    return isOS && isMatch(item.date);
+                })
+                .map(i => i.date.substring(0, 7))
+                .sort();
+            if (osDates.length > 0) earliestOSMonthForStocks = osDates[0];
+        }
+
         (props.productionData?.stockIn || []).forEach(item => {
             const name = (item.material || item.item || '').trim().toUpperCase();
             const weight = parseFloat(item.weight || 0);
             const isOS = name.startsWith('OS') || name.startsWith('O.S') || name.includes('OPENING') || name.includes('B/F');
             if (isMatch(item.date)) {
+                if (isOS && selectedMonth === 'Overall' && earliestOSMonthForStocks && item.date.substring(0, 7) !== earliestOSMonthForStocks) {
+                    return;
+                }
                 classifyAndAdd(name, weight, isOS ? 'open' : 'in');
             }
             if (isNextMonthMatch(item.date) && isOS) {
                 classifyAndAdd(name, weight, 'nextOpen');
+            }
+        });
+
+        // Apply manual stock adjustments / transfers / spoilage so alerts match StockDashboard
+        (props.productionData?.adjustments || []).forEach(item => {
+            if (!isMatch(item.date)) return;
+            const name = (item.material || '').toUpperCase();
+            const weight = parseFloat(item.weight || 0);
+            if (!isNaN(weight) && weight !== 0) {
+                classifyAndAdd(name, Math.abs(weight), weight > 0 ? 'in' : 'out');
             }
         });
 
@@ -1853,6 +2000,28 @@ const Dashboard = (props) => {
         return `${d}-${m}-${y}`;
     };
 
+    const formatCompactSyncTime = (dateStr) => {
+        if (!dateStr) return 'No Data';
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        if (dateStr.includes('T')) {
+            const dateObj = new Date(dateStr);
+            if (!isNaN(dateObj)) {
+                const day = String(dateObj.getDate()).padStart(2, '0');
+                const mon = months[dateObj.getMonth()];
+                const timeStr = dateObj.toLocaleTimeString('en-IN', {
+                    hour: 'numeric', minute: '2-digit', hour12: true
+                }).toLowerCase();
+                return `${day} ${mon}, ${timeStr}`;
+            }
+        }
+        const parts = String(dateStr).split('-');
+        if (parts.length === 3) {
+            const mon = months[parseInt(parts[1], 10) - 1] || parts[1];
+            return `${parts[2].substring(0, 2)} ${mon}`;
+        }
+        return dateStr;
+    };
+
     // Time & Attendance View (Removed: Now standalone)
 
     // Mobile responsiveness is now natively handled within Dashboard.jsx
@@ -1886,35 +2055,132 @@ const Dashboard = (props) => {
                         </div>
                     )}
 
-                    {/* Left Side: Logo + Title + Report Info */}
+                    {/* Left Side: Transparent Brand Emblem + Executive Title + Live Sync Pills */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: 0, flexShrink: 1 }}>
-                        <img src={logo} alt="Nilaa Foods" style={{ height: '76px', width: 'auto', objectFit: 'contain', borderRadius: '0.5rem', flexShrink: 0 }} />
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem', minWidth: 0 }}>
-                            <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.55rem', flexWrap: 'wrap' }}>
-                                <h1 style={{ fontSize: '1.3rem', margin: 0, lineHeight: 1.2, whiteSpace: 'nowrap' }}>Nilaa Foods & Spices</h1>
-                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500, whiteSpace: 'nowrap' }}>Executive Dashboard</span>
+                        <img
+                            src={logo}
+                            alt="Nilaa Foods & Spices"
+                            style={{
+                                height: '54px',
+                                width: 'auto',
+                                objectFit: 'contain',
+                                flexShrink: 0,
+                                filter: 'drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35))'
+                            }}
+                        />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', minWidth: 0 }}>
+                            {/* Row 1: Brand Title + Executive Pill + Closed Badge */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <h1 style={{
+                                    fontSize: '1.25rem',
+                                    fontWeight: 800,
+                                    letterSpacing: '-0.02em',
+                                    margin: 0,
+                                    lineHeight: 1.15,
+                                    whiteSpace: 'nowrap',
+                                    color: 'var(--text-primary)'
+                                }}>
+                                    Nilaa Foods & Spices
+                                </h1>
+                                <span style={{
+                                    fontSize: '0.62rem',
+                                    fontWeight: 700,
+                                    letterSpacing: '0.08em',
+                                    textTransform: 'uppercase',
+                                    padding: '0.16rem 0.5rem',
+                                    borderRadius: '999px',
+                                    background: 'rgba(99, 102, 241, 0.14)',
+                                    border: '1px solid rgba(99, 102, 241, 0.32)',
+                                    color: theme === 'dark' ? '#a5b4fc' : '#4f46e5',
+                                    whiteSpace: 'nowrap'
+                                }}>
+                                    Executive
+                                </span>
+                                {isSelectedMonthClosed && (
+                                    <span style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '0.25rem',
+                                        fontSize: '0.62rem',
+                                        fontWeight: 700,
+                                        letterSpacing: '0.04em',
+                                        textTransform: 'uppercase',
+                                        padding: '0.16rem 0.48rem',
+                                        borderRadius: '999px',
+                                        background: 'rgba(245, 158, 11, 0.14)',
+                                        border: '1px solid rgba(245, 158, 11, 0.35)',
+                                        color: '#f59e0b',
+                                        whiteSpace: 'nowrap'
+                                    }}>
+                                        <Lock size={10} /> Closed
+                                    </span>
+                                )}
                             </div>
 
-                            {/* Report Info & Dates */}
-                            <div style={{ marginTop: '0.25rem', borderTop: '1px solid var(--glass-border)', paddingTop: '0.3rem' }}>
-                                <p style={{ color: 'var(--text-secondary)', fontSize: '0.78rem', margin: 0 }}>
+                            {/* Row 2: Compact Period & Live Sync Status Strip */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                <span style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.3rem',
+                                    fontSize: '0.7rem',
+                                    fontWeight: 600,
+                                    color: 'var(--text-primary)',
+                                    padding: '0.15rem 0.55rem',
+                                    borderRadius: '999px',
+                                    background: 'rgba(148, 163, 184, 0.1)',
+                                    border: '1px solid var(--glass-border)',
+                                    whiteSpace: 'nowrap'
+                                }}>
                                     {activeTab === 'production'
-                                        ? selectedMonth + " Production Report"
-                                        : selectedMonth + " Consolidated Report • " + filteredTransactions.length + " Transactions"
+                                        ? `${selectedMonth} · Production`
+                                        : `${selectedMonth} · ${filteredTransactions.length} txns`
                                     }
-                                </p>
-                                <div style={{ display: 'flex', gap: '0.75rem', fontSize: '0.7rem', marginTop: '0.18rem', flexWrap: 'wrap' }}>
-                                    {lastUpdatedInfo.production && (
-                                        <span style={{ color: '#f59e0b', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                                            Stock & Prod Upd: {formatLastUpdated(lastUpdatedInfo.production)}
-                                        </span>
-                                    )}
-                                    {lastUpdatedInfo.sales && (
-                                        <span style={{ color: '#10b981', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                                            Sales Upd: {formatLastUpdated(lastUpdatedInfo.sales)}
-                                        </span>
-                                    )}
-                                </div>
+                                </span>
+
+                                {lastUpdatedInfo.sales && (
+                                    <span
+                                        title={`Sales last updated: ${formatLastUpdated(lastUpdatedInfo.sales)}`}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.35rem',
+                                            fontSize: '0.69rem',
+                                            fontWeight: 600,
+                                            color: theme === 'dark' ? '#6ee7b7' : '#047857',
+                                            padding: '0.15rem 0.55rem',
+                                            borderRadius: '999px',
+                                            background: 'rgba(16, 185, 129, 0.1)',
+                                            border: '1px solid rgba(16, 185, 129, 0.25)',
+                                            whiteSpace: 'nowrap'
+                                        }}
+                                    >
+                                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981', flexShrink: 0 }} />
+                                        Sales · {formatCompactSyncTime(lastUpdatedInfo.sales)}
+                                    </span>
+                                )}
+
+                                {lastUpdatedInfo.production && (
+                                    <span
+                                        title={`Stock & Production last updated: ${formatLastUpdated(lastUpdatedInfo.production)}`}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.35rem',
+                                            fontSize: '0.69rem',
+                                            fontWeight: 600,
+                                            color: theme === 'dark' ? '#fcd34d' : '#b45309',
+                                            padding: '0.15rem 0.55rem',
+                                            borderRadius: '999px',
+                                            background: 'rgba(245, 158, 11, 0.1)',
+                                            border: '1px solid rgba(245, 158, 11, 0.25)',
+                                            whiteSpace: 'nowrap'
+                                        }}
+                                    >
+                                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f59e0b', flexShrink: 0 }} />
+                                        Stock & Prod · {formatCompactSyncTime(lastUpdatedInfo.production)}
+                                    </span>
+                                )}
                             </div>
                         </div>
                     </div>
@@ -2175,35 +2441,53 @@ const Dashboard = (props) => {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
                             <img
                                 src={logo}
-                                alt="Nilaa Foods"
+                                alt="Nilaa Foods & Spices"
                                 style={{
-                                    height: '42px',
+                                    height: '40px',
                                     width: 'auto',
                                     objectFit: 'contain',
-                                    flexShrink: 0
+                                    flexShrink: 0,
+                                    filter: 'drop-shadow(0 2px 6px rgba(0, 0, 0, 0.3))'
                                 }}
                             />
                             <div style={{ minWidth: 0 }}>
-                                <h1 style={{
-                                    fontSize: '1.15rem',
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                    <h1 style={{
+                                        fontSize: '1.08rem',
+                                        fontWeight: 800,
+                                        letterSpacing: '-0.02em',
+                                        margin: 0,
+                                        lineHeight: 1.2,
+                                        whiteSpace: 'nowrap',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        color: 'var(--text-primary)'
+                                    }}>
+                                        Nilaa Foods & Spices
+                                    </h1>
+                                    {isSelectedMonthClosed && (
+                                        <span style={{
+                                            display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+                                            fontSize: '0.58rem', fontWeight: 700, textTransform: 'uppercase',
+                                            padding: '0.1rem 0.38rem', borderRadius: '999px',
+                                            background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.35)',
+                                            color: '#f59e0b', flexShrink: 0
+                                        }}>
+                                            <Lock size={9} /> Closed
+                                        </span>
+                                    )}
+                                </div>
+                                <span style={{
+                                    display: 'inline-block',
+                                    fontSize: '0.6rem',
                                     fontWeight: 700,
-                                    margin: 0,
-                                    lineHeight: 1.2,
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    color: 'var(--text-primary)'
-                                }}>
-                                    Nilaa Foods & Spices
-                                </h1>
-                                <p style={{
-                                    color: 'var(--text-secondary)',
-                                    fontSize: '0.75rem',
-                                    margin: 0,
-                                    lineHeight: 1.2
+                                    letterSpacing: '0.07em',
+                                    textTransform: 'uppercase',
+                                    color: theme === 'dark' ? '#a5b4fc' : '#4f46e5',
+                                    marginTop: '0.1rem'
                                 }}>
                                     Executive Dashboard
-                                </p>
+                                </span>
                             </div>
                         </div>
 
@@ -2230,37 +2514,51 @@ const Dashboard = (props) => {
                         </button>
                     </div>
 
-                    {/* Second Row: Reporting Period & Sync Status */}
+                    {/* Second Row: Compact Period & Live Sync Pills */}
                     <div style={{
-                        marginTop: '0.6rem',
-                        paddingTop: '0.5rem',
-                        borderTop: '1px solid var(--glass-border)',
+                        marginTop: '0.55rem',
                         display: 'flex',
-                        justifyContent: 'space-between',
                         alignItems: 'center',
-                        fontSize: '0.75rem',
-                        color: 'var(--text-secondary)',
                         flexWrap: 'wrap',
                         gap: '0.35rem'
                     }}>
-                        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        <span style={{
+                            fontSize: '0.67rem', fontWeight: 600, color: 'var(--text-primary)',
+                            padding: '0.14rem 0.48rem', borderRadius: '999px',
+                            background: 'rgba(148, 163, 184, 0.1)', border: '1px solid var(--glass-border)',
+                            whiteSpace: 'nowrap'
+                        }}>
                             {activeTab === 'production'
-                                ? `${selectedMonth} Production`
-                                : `${selectedMonth} Report • ${filteredTransactions.length} Txns`
+                                ? `${selectedMonth} · Production`
+                                : `${selectedMonth} · ${filteredTransactions.length} txns`
                             }
                         </span>
-                        <div style={{ display: 'flex', gap: '0.5rem', fontSize: '0.7rem' }}>
-                            {lastUpdatedInfo.production && (
-                                <span style={{ color: '#f59e0b', fontWeight: 600 }}>
-                                    Prod: {formatLastUpdated(lastUpdatedInfo.production)}
-                                </span>
-                            )}
-                            {lastUpdatedInfo.sales && (
-                                <span style={{ color: '#10b981', fontWeight: 600 }}>
-                                    Sales: {formatLastUpdated(lastUpdatedInfo.sales)}
-                                </span>
-                            )}
-                        </div>
+                        {lastUpdatedInfo.sales && (
+                            <span style={{
+                                display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                                fontSize: '0.66rem', fontWeight: 600,
+                                color: theme === 'dark' ? '#6ee7b7' : '#047857',
+                                padding: '0.14rem 0.48rem', borderRadius: '999px',
+                                background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)',
+                                whiteSpace: 'nowrap'
+                            }}>
+                                <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#10b981' }} />
+                                Sales · {formatCompactSyncTime(lastUpdatedInfo.sales)}
+                            </span>
+                        )}
+                        {lastUpdatedInfo.production && (
+                            <span style={{
+                                display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                                fontSize: '0.66rem', fontWeight: 600,
+                                color: theme === 'dark' ? '#fcd34d' : '#b45309',
+                                padding: '0.14rem 0.48rem', borderRadius: '999px',
+                                background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.25)',
+                                whiteSpace: 'nowrap'
+                            }}>
+                                <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#f59e0b' }} />
+                                Prod · {formatCompactSyncTime(lastUpdatedInfo.production)}
+                            </span>
+                        )}
                     </div>
                 </header>
             )}
@@ -3069,6 +3367,7 @@ const Dashboard = (props) => {
                             overrideInvoiceCount={salesCount}
                             totalReturns={totalReturns}
                             serviceRevenue={serviceRevenue}
+                            salesComparison={salesMomComparison}
                             customerBalance={customerBalanceTotal}
                             lastMonthPaidProfit={lastMonthPaidProfit}
                             pendingSupplierPayments={pendingSupplierPayments}
@@ -3088,63 +3387,87 @@ const Dashboard = (props) => {
 
                         {(() => {
                             const alerts = [];
+                            const now = new Date();
+                            const currentCalMonth = `${monthNames[now.getMonth()]} ${now.getFullYear()}`;
+                            const isCurrentMonth = selectedMonth === currentCalMonth;
+                            const isEarlyMonthWindow = isCurrentMonth && (now.getDate() <= 10 || salesRevenue < 150000);
+                            const netProfitVal = salesRevenue - grandTotalExpenses;
+                            const netMarginPctVal = salesRevenue > 0 ? (netProfitVal / salesRevenue * 100) : 0;
+                            const netMarginThreshold = parseFloat(alertSettings.alert_net_margin_threshold) || 15;
+                            const isMarginHealthy = salesRevenue > 0 && netMarginPctVal >= netMarginThreshold;
 
-                            // 1. Material Cost Alert
-                            if (alertSettings.alert_material_cost_enabled === 'true') {
-                                const materialCostPct = salesRevenue > 0 ? (materialStats.materialCost / salesRevenue * 100) : 0;
+                            // 1. Material Cost Alert (suppressed on zero sales, or during early-month bulk purchases when Net Margin is healthy)
+                            if (alertSettings.alert_material_cost_enabled === 'true' && salesRevenue > 0) {
+                                const materialCostPct = (materialStats.materialCost / salesRevenue) * 100;
                                 const threshold = parseFloat(alertSettings.alert_material_cost_threshold) || 40;
-                                if (materialCostPct > threshold) {
+                                const suppressEarlyBulkNoise = isEarlyMonthWindow && isMarginHealthy && materialCostPct <= (threshold + 15);
+                                if (materialCostPct > threshold && !suppressEarlyBulkNoise) {
                                     alerts.push({
                                         id: 'material-cost',
                                         type: materialCostPct > (threshold + 10) ? 'critical' : 'warning',
                                         title: materialCostPct > (threshold + 10) ? 'Critical Material Cost Drag' : 'High Material Cost Warning',
-                                        desc: `Raw Material Cost is at ${materialCostPct.toFixed(1)}% of Net Sales (₹${Number(materialStats.materialCost.toFixed(0)).toLocaleString()} out of ₹${Number(salesRevenue.toFixed(0)).toLocaleString()}).`,
+                                        desc: `Raw Material Cost is at ${materialCostPct.toFixed(1)}% of Net Sales (₹${Number(materialStats.materialCost.toFixed(0)).toLocaleString('en-IN')} out of ₹${Number(salesRevenue.toFixed(0)).toLocaleString('en-IN')}).`,
                                         action: 'Check procurement prices or optimize raw ingredient usage ratios.'
                                     });
                                 }
                             }
 
-                            // 2. Labour Cost Alert
-                            if (alertSettings.alert_labour_cost_enabled === 'true') {
-                                const labourCostPct = salesRevenue > 0 ? (materialStats.labourCost / salesRevenue * 100) : 0;
+                            // 2. Labour Cost Alert (skip when zero sales)
+                            if (alertSettings.alert_labour_cost_enabled === 'true' && salesRevenue > 0) {
+                                const labourCostPct = (materialStats.labourCost / salesRevenue) * 100;
                                 const threshold = parseFloat(alertSettings.alert_labour_cost_threshold) || 15;
                                 if (labourCostPct > threshold) {
                                     alerts.push({
                                         id: 'labour-cost',
                                         type: labourCostPct > (threshold + 10) ? 'critical' : 'warning',
                                         title: labourCostPct > (threshold + 10) ? 'Critical Labour Cost Drag' : 'High Labour Cost Warning',
-                                        desc: `Labour & Wages Cost is at ${labourCostPct.toFixed(1)}% of Net Sales (₹${Number(materialStats.labourCost.toFixed(0)).toLocaleString()} out of ₹${Number(salesRevenue.toFixed(0)).toLocaleString()}).`,
+                                        desc: `Labour & Wages Cost is at ${labourCostPct.toFixed(1)}% of Net Sales (₹${Number(materialStats.labourCost.toFixed(0)).toLocaleString('en-IN')} out of ₹${Number(salesRevenue.toFixed(0)).toLocaleString('en-IN')}).`,
                                         action: 'Review attendance records, check staff scheduling or optimize labor productivity.'
                                     });
                                 }
                             }
 
-                            // 3. Profit Margin Alert
-                            if (alertSettings.alert_net_margin_enabled === 'true') {
-                                const netProfit = salesRevenue - grandTotalExpenses;
-                                const netMarginPct = salesRevenue > 0 ? (netProfit / salesRevenue * 100) : 0;
-                                const threshold = parseFloat(alertSettings.alert_net_margin_threshold) || 15;
-                                if (netMarginPct < threshold) {
+                            // 3. Profit Margin Alert (skip when zero sales — fixes empty-month false positive)
+                            if (alertSettings.alert_net_margin_enabled === 'true' && salesRevenue > 0) {
+                                if (netMarginPctVal < netMarginThreshold) {
                                     alerts.push({
                                         id: 'net-margin',
-                                        type: netMarginPct < (threshold - 5) ? 'critical' : 'warning',
-                                        title: netMarginPct < (threshold - 5) ? 'Critical Profit Margin Alert' : 'Low Profit Margin Warning',
-                                        desc: `Overall Net Margin is at ${netMarginPct.toFixed(1)}% (₹${Number(netProfit.toFixed(0)).toLocaleString()} Net Profit on ₹${Number(salesRevenue.toFixed(0)).toLocaleString()} Net Sales).`,
+                                        type: netMarginPctVal < (netMarginThreshold - 5) ? 'critical' : 'warning',
+                                        title: netMarginPctVal < (netMarginThreshold - 5) ? 'Critical Profit Margin Alert' : 'Low Profit Margin Warning',
+                                        desc: `Overall Net Margin is at ${netMarginPctVal.toFixed(1)}% (₹${Number(netProfitVal.toFixed(0)).toLocaleString('en-IN')} Net Profit on ₹${Number(salesRevenue.toFixed(0)).toLocaleString('en-IN')} Net Sales).`,
                                         action: 'Examine overheads or consider dynamic selling price increases in the Cost Simulator.'
                                     });
                                 }
                             }
 
-                            // 4. Low Stock Alerts
+                            // 4. Stock Alerts (distinguish Negative Discrepancy vs Out of Stock vs Low Stock)
                             currentStocks.forEach(item => {
                                 if (item.enabled && item.val < item.threshold) {
-                                    alerts.push({
-                                        id: `stock-${item.id}`,
-                                        type: item.val <= 0 ? 'critical' : 'warning',
-                                        title: item.val <= 0 ? `${item.name} Out of Stock` : `${item.name} Low Stock Alert`,
-                                        desc: `${item.name} current stock is at ${item.val.toFixed(1)} kg (Safety limit: ${item.threshold} kg).`,
-                                        action: 'Schedule fresh raw purchases or adjust production queues immediately.'
-                                    });
+                                    if (item.val < -0.05) {
+                                        alerts.push({
+                                            id: `stock-${item.id}`,
+                                            type: 'critical',
+                                            title: `${item.name} Stock Discrepancy (Negative)`,
+                                            desc: `${item.name} balance is ${item.val.toFixed(1)} kg (below zero — Safety limit: ${item.threshold} kg).`,
+                                            action: 'Verify missing Stock-In purchase logs in Production or record a Stock Adjustment.'
+                                        });
+                                    } else if (item.val <= 0.05) {
+                                        alerts.push({
+                                            id: `stock-${item.id}`,
+                                            type: 'critical',
+                                            title: `${item.name} Out of Stock`,
+                                            desc: `${item.name} current stock is depleted at 0.0 kg (Safety limit: ${item.threshold} kg).`,
+                                            action: 'Schedule fresh raw purchases or adjust production queues immediately.'
+                                        });
+                                    } else {
+                                        alerts.push({
+                                            id: `stock-${item.id}`,
+                                            type: 'warning',
+                                            title: `${item.name} Low Stock Alert`,
+                                            desc: `${item.name} current stock is at ${item.val.toFixed(1)} kg (Safety limit: ${item.threshold} kg).`,
+                                            action: 'Schedule replenishment purchase before stock drops below safety limit.'
+                                        });
+                                    }
                                 }
                             });
 
@@ -3305,6 +3628,449 @@ const Dashboard = (props) => {
                             );
                         })()}
 
+                        {/* Material Flow Analysis Section (Compact 4-Stage Connected Pipeline) */}
+                        {(() => {
+                            const fmtKg = (val, dec = 1) => Number(val || 0).toLocaleString('en-IN', { maximumFractionDigits: dec });
+                            const rawOS = materialStats.rawOpeningStock || 0;
+                            const procOS = materialStats.processedOpeningStock || 0;
+                            const totalOpening = rawOS + procOS;
+
+                            // Raw Material Mass Balance: Raw OS + Fresh Procurement = Total Raw Pool
+                            const totalRawSupply = rawOS + (materialStats.procurement || 0);
+                            const rawUsedInProd = materialStats.rawProductionInput || 0;
+                            const procReusedInProd = materialStats.processedProductionInput || 0;
+                            const rawConsumedPct = totalRawSupply > 0 ? (rawUsedInProd / totalRawSupply) * 100 : 0;
+                            const estRawLeft = totalRawSupply - rawUsedInProd;
+
+                            // Production Efficiency: Output / Total Input (Raw + Re-used Processed)
+                            const yieldPct = materialStats.productionInput > 0 ? (materialStats.production / materialStats.productionInput) * 100 : 0;
+
+                            // Finished Goods Mass Balance: Processed OS - Re-used in Prod + New Production = Net Available Finished
+                            const unusedProcOS = procOS - procReusedInProd;
+                            const totalAvailFinished = Math.max(0, procOS + (materialStats.production || 0) - procReusedInProd);
+                            const sellThroughPct = totalAvailFinished > 0 ? (materialStats.sales / totalAvailFinished) * 100 : 0;
+                            const estFinishedLeft = totalAvailFinished - (materialStats.sales || 0);
+                            const avgRealizationPerKg = materialStats.sales > 0 ? (salesRevenue / materialStats.sales) : 0;
+
+                            const rawSharePct = totalOpening > 0 ? Math.round((rawOS / totalOpening) * 100) : 0;
+                            const procSharePct = totalOpening > 0 ? 100 - rawSharePct : 0;
+
+                            const yieldColor = materialStats.productionInput <= 0
+                                ? '#94a3b8'
+                                : yieldPct >= 90 ? '#34d399' : yieldPct >= 60 ? '#fbbf24' : '#f43f5e';
+
+                            const toggleHoverCard = (cardId) => {
+                                setHoveredCard(prev => prev === cardId ? null : cardId);
+                            };
+
+                            const renderHoverList = (title, items, dotColorFn, maxItems = 8) => (
+                                <div style={{
+                                    position: 'absolute',
+                                    top: '100%',
+                                    left: 0,
+                                    width: '100%',
+                                    minWidth: '220px',
+                                    background: 'var(--bg-secondary)',
+                                    border: '1px solid var(--glass-border)',
+                                    borderRadius: '0.6rem',
+                                    padding: '0.7rem',
+                                    zIndex: 1000,
+                                    boxShadow: '0 10px 25px rgba(0, 0, 0, 0.5)',
+                                    marginTop: '0.4rem',
+                                    fontSize: '0.75rem',
+                                    boxSizing: 'border-box'
+                                }}>
+                                    <p style={{ fontWeight: 700, margin: '0 0 0.45rem 0', color: 'var(--text-primary)', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.25rem' }}>
+                                        {title}
+                                    </p>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.22rem', maxHeight: '200px', overflowY: 'auto' }}>
+                                        {items.slice(0, maxItems).map((item, idx) => (
+                                            <div key={idx} style={{ display: 'grid', gridTemplateColumns: '10px 1fr auto', alignItems: 'center', gap: '0.45rem', padding: '0.15rem 0' }}>
+                                                <div style={{ width: '7px', height: '7px', borderRadius: '50%', background: dotColorFn(item) }} />
+                                                <span style={{ color: 'var(--text-primary)', fontSize: '0.76rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                    {String(item.name || '').replace(/^OS\s*-\s*/i, '')}
+                                                </span>
+                                                <span style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: '0.76rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                    {fmtKg(item.weight, 2)} <span style={{ fontSize: '0.85em', color: 'var(--text-secondary)' }}>kg</span>
+                                                </span>
+                                            </div>
+                                        ))}
+                                        {items.length > maxItems && (
+                                            <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontStyle: 'italic', marginTop: '0.2rem' }}>
+                                                + {items.length - maxItems} more
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+
+                            const renderInlineTop2 = (items, dotColor) => {
+                                const list = items || [];
+                                if (list.length === 0) {
+                                    return <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', opacity: 0.65 }}>No items logged</div>;
+                                }
+                                return (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                                        {list.slice(0, 2).map((item, idx) => (
+                                            <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.4rem', fontSize: '0.74rem' }}>
+                                                <span title={item.name} style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                                                    <span style={{ width: 5, height: 5, borderRadius: '50%', background: dotColor, flexShrink: 0 }} />
+                                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.name}</span>
+                                                </span>
+                                                <span style={{ color: 'var(--text-primary)', fontWeight: 600, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                                                    {fmtKg(item.weight)} kg
+                                                </span>
+                                            </div>
+                                        ))}
+                                        {list.length > 2 && (
+                                            <span style={{ fontSize: '0.67rem', color: dotColor, fontWeight: 600, opacity: 0.9 }}>
+                                                +{list.length - 2} more ({isMobile ? 'tap' : 'hover'})
+                                            </span>
+                                        )}
+                                    </div>
+                                );
+                            };
+
+                            const arrowEl = !isMobile && (
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)', opacity: 0.45 }}>
+                                    <ChevronRight size={17} />
+                                </div>
+                            );
+
+                            const prodInputFormula = procReusedInProd > 0
+                                ? `${fmtKg(rawUsedInProd)} kg Raw + ${fmtKg(procReusedInProd)} kg Peeled/Processed OS`
+                                : `${fmtKg(rawUsedInProd)} kg Raw`;
+
+                            const finishedPoolFormula = procReusedInProd > 0
+                                ? `${fmtKg(materialStats.production)} kg Output + ${fmtKg(procOS)} kg Processed OS − ${fmtKg(procReusedInProd)} kg Re-used in Prod`
+                                : `${fmtKg(materialStats.production)} kg Output + ${fmtKg(procOS)} kg Processed OS`;
+
+                            return (
+                                <div className="glass-panel" style={{ padding: isMobile ? '1rem' : '1.15rem 1.25rem', marginBottom: '1.75rem', position: 'relative', zIndex: 20 }}>
+                                    {/* Compact Header + Live Executive KPI Pills */}
+                                    <div style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        flexWrap: 'wrap',
+                                        gap: '0.65rem',
+                                        marginBottom: '0.95rem',
+                                        paddingBottom: '0.7rem',
+                                        borderBottom: '1px solid var(--glass-border)'
+                                    }}>
+                                        <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-primary)' }}>
+                                            <Activity size={18} color="#3b82f6" />
+                                            Material Flow & Efficiency
+                                        </h3>
+
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                            {materialStats.productionInput > 0 && (
+                                                <span
+                                                    title={`Production Yield: ${fmtKg(materialStats.production)} kg output ÷ ${fmtKg(materialStats.productionInput)} kg input (${prodInputFormula})`}
+                                                    style={{
+                                                        padding: '0.2rem 0.55rem',
+                                                        borderRadius: '999px',
+                                                        background: `${yieldColor}1f`,
+                                                        border: `1px solid ${yieldColor}4d`,
+                                                        color: yieldColor,
+                                                        fontSize: '0.72rem',
+                                                        fontWeight: 700,
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    Yield: {yieldPct.toFixed(1)}%
+                                                </span>
+                                            )}
+                                            {totalAvailFinished > 0 && (
+                                                <span
+                                                    title={`Finished Goods Sold: ${fmtKg(materialStats.sales, 2)} kg sold ÷ ${fmtKg(totalAvailFinished)} kg net available finished goods`}
+                                                    style={{
+                                                        padding: '0.2rem 0.55rem',
+                                                        borderRadius: '999px',
+                                                        background: 'rgba(59, 130, 246, 0.14)',
+                                                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                        color: '#60a5fa',
+                                                        fontSize: '0.72rem',
+                                                        fontWeight: 700,
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    Sold: {sellThroughPct.toFixed(1)}%
+                                                </span>
+                                            )}
+                                            {avgRealizationPerKg > 0 && (
+                                                <span
+                                                    title={`Average Net Sales Price: ₹${Math.round(salesRevenue).toLocaleString('en-IN')} ÷ ${fmtKg(materialStats.sales, 2)} kg`}
+                                                    style={{
+                                                        padding: '0.2rem 0.55rem',
+                                                        borderRadius: '999px',
+                                                        background: 'rgba(16, 185, 129, 0.14)',
+                                                        border: '1px solid rgba(16, 185, 129, 0.35)',
+                                                        color: '#34d399',
+                                                        fontSize: '0.72rem',
+                                                        fontWeight: 700,
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    Avg Price: ₹{Math.round(avgRealizationPerKg).toLocaleString('en-IN')}/kg
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* 4-Stage Connected Pipeline */}
+                                    <div style={{
+                                        display: 'grid',
+                                        gridTemplateColumns: isMobile ? '1fr' : '1fr auto 1fr auto 1fr auto 1fr',
+                                        gap: isMobile ? '0.75rem' : '0.45rem',
+                                        alignItems: 'stretch'
+                                    }}>
+                                        {/* STAGE 1: Opening Stock */}
+                                        <div
+                                            style={{
+                                                background: 'rgba(34, 211, 238, 0.04)',
+                                                padding: '0.85rem',
+                                                borderRadius: '0.8rem',
+                                                border: '1px solid var(--glass-border)',
+                                                borderTop: '3px solid #22d3ee',
+                                                position: 'relative',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.55rem',
+                                                minWidth: 0
+                                            }}
+                                            onMouseEnter={() => !isMobile && setHoveredCard('openingStock')}
+                                            onMouseLeave={() => !isMobile && setHoveredCard(null)}
+                                            onClick={() => isMobile && toggleHoverCard('openingStock')}
+                                        >
+                                            {hoveredCard === 'openingStock' && materialStats.openingStockDetails?.length > 0 &&
+                                                renderHoverList('Opening Stock Breakdown', materialStats.openingStockDetails, (it) => it.type === 'Raw' ? '#22d3ee' : '#f472b6', 10)
+                                            }
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                                                <span style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.35px', color: '#22d3ee' }}>
+                                                    1. Opening Stock
+                                                </span>
+                                                <span style={{ fontSize: '0.67rem', color: 'var(--text-secondary)' }}>Month Start</span>
+                                            </div>
+                                            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>
+                                                {fmtKg(totalOpening)} <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)' }}>kg</span>
+                                            </div>
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', flex: 1 }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem' }}>
+                                                    <span style={{ color: '#22d3ee', fontWeight: 600 }}>Raw Materials</span>
+                                                    <span style={{ color: 'var(--text-primary)', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmtKg(rawOS)} kg</span>
+                                                </div>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem' }}>
+                                                    <span style={{ color: '#f472b6', fontWeight: 600 }}>Finished / Peeled</span>
+                                                    <span style={{ color: 'var(--text-primary)', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmtKg(procOS)} kg</span>
+                                                </div>
+                                            </div>
+                                            <div
+                                                title={procReusedInProd > 0
+                                                    ? `${fmtKg(procReusedInProd)} kg of Processed/Peeled stock was fed back into production; ${fmtKg(Math.max(0, unusedProcOS))} kg remains directly in the Finished pool`
+                                                    : 'Share of Opening Stock between Raw and Processed items'}
+                                                style={{ marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.69rem', color: 'var(--text-secondary)' }}
+                                            >
+                                                {procReusedInProd > 0 ? (
+                                                    <>
+                                                        <span>Proc OS Re-used in Prod</span>
+                                                        <strong style={{ color: '#f472b6' }}>{fmtKg(procReusedInProd)} kg</strong>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <span>Raw / Proc Split</span>
+                                                        <strong style={{ color: 'var(--text-primary)' }}>
+                                                            {totalOpening > 0 ? `${rawSharePct}% / ${procSharePct}%` : '—'}
+                                                        </strong>
+                                                    </>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {arrowEl}
+
+                                        {/* STAGE 2: Raw Purchased & Raw Pool Balance */}
+                                        <div
+                                            style={{
+                                                background: 'rgba(245, 158, 11, 0.04)',
+                                                padding: '0.85rem',
+                                                borderRadius: '0.8rem',
+                                                border: '1px solid var(--glass-border)',
+                                                borderTop: '3px solid #f59e0b',
+                                                position: 'relative',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.55rem',
+                                                minWidth: 0
+                                            }}
+                                            onMouseEnter={() => !isMobile && setHoveredCard('procurement')}
+                                            onMouseLeave={() => !isMobile && setHoveredCard(null)}
+                                            onClick={() => isMobile && toggleHoverCard('procurement')}
+                                        >
+                                            {hoveredCard === 'procurement' && materialStats.procurementDetails?.length > 0 &&
+                                                renderHoverList('Procurement Breakdown', materialStats.procurementDetails, () => '#f59e0b')
+                                            }
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                                                <span style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.35px', color: '#f59e0b' }}>
+                                                    2. Raw Purchased
+                                                </span>
+                                                <span
+                                                    title={`Total Raw Pool = ${fmtKg(rawOS)} kg Raw OS + ${fmtKg(materialStats.procurement)} kg Fresh Purchased`}
+                                                    style={{ fontSize: '0.67rem', color: 'var(--text-secondary)' }}
+                                                >
+                                                    Pool: {fmtKg(totalRawSupply)} kg
+                                                </span>
+                                            </div>
+                                            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#f59e0b', lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>
+                                                {fmtKg(materialStats.procurement)} <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)' }}>kg</span>
+                                            </div>
+                                            <div style={{ flex: 1 }}>
+                                                {renderInlineTop2(materialStats.procurementDetails, '#f59e0b')}
+                                            </div>
+                                            <div
+                                                title={`Raw Material Balance: ${fmtKg(rawUsedInProd)} kg used in production (${rawConsumedPct.toFixed(1)}%) out of ${fmtKg(totalRawSupply)} kg total raw pool → ${fmtKg(estRawLeft)} kg raw left`}
+                                                style={{ marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid rgba(255,255,255,0.06)' }}
+                                            >
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.35rem', fontSize: '0.69rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                                                    <span>Used: <strong style={{ color: 'var(--text-primary)' }}>{fmtKg(rawUsedInProd)} kg</strong> ({rawConsumedPct.toFixed(1)}%)</span>
+                                                    <strong style={{ color: estRawLeft < 0 ? '#f43f5e' : '#fbbf24', whiteSpace: 'nowrap' }}>
+                                                        Left: {fmtKg(estRawLeft)} kg
+                                                    </strong>
+                                                </div>
+                                                <div style={{ height: '3px', borderRadius: '999px', background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                                                    <div style={{ width: `${Math.min(100, Math.max(0, rawConsumedPct))}%`, height: '100%', background: rawConsumedPct > 100 ? '#f43f5e' : '#f59e0b', borderRadius: '999px' }} />
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {arrowEl}
+
+                                        {/* STAGE 3: Production (Input → Output + Net Finished Pool) */}
+                                        <div
+                                            style={{
+                                                background: 'rgba(59, 130, 246, 0.05)',
+                                                padding: '0.85rem',
+                                                borderRadius: '0.8rem',
+                                                border: '1px solid var(--glass-border)',
+                                                borderTop: '3px solid #3b82f6',
+                                                position: 'relative',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.55rem',
+                                                minWidth: 0
+                                            }}
+                                            onMouseEnter={() => !isMobile && setHoveredCard('production')}
+                                            onMouseLeave={() => !isMobile && setHoveredCard(null)}
+                                            onClick={() => isMobile && toggleHoverCard('production')}
+                                        >
+                                            {hoveredCard === 'production' && materialStats.productionDetails?.length > 0 &&
+                                                renderHoverList('Production Output Breakdown', materialStats.productionDetails, () => '#3b82f6')
+                                            }
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                                                <span style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.35px', color: '#60a5fa' }}>
+                                                    3. Production
+                                                </span>
+                                                <span
+                                                    title={`Total Production Input: ${prodInputFormula}`}
+                                                    style={{ fontSize: '0.67rem', color: 'var(--text-secondary)' }}
+                                                >
+                                                    In: {fmtKg(materialStats.productionInput)} kg
+                                                </span>
+                                            </div>
+                                            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                                <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#60a5fa', lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>
+                                                    {fmtKg(materialStats.production)} <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)' }}>kg</span>
+                                                </div>
+                                                {materialStats.productionInput > 0 && (
+                                                    <span style={{ fontSize: '0.69rem', fontWeight: 700, color: yieldColor }}>
+                                                        {yieldPct.toFixed(1)}% yield
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div style={{ flex: 1 }}>
+                                                {renderInlineTop2(materialStats.productionDetails, '#60a5fa')}
+                                            </div>
+                                            <div
+                                                title={finishedPoolFormula}
+                                                style={{ marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.35rem', fontSize: '0.69rem', color: 'var(--text-secondary)' }}
+                                            >
+                                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {unusedProcOS > 0
+                                                        ? `Net Finished (+${fmtKg(unusedProcOS)} OS)`
+                                                        : procReusedInProd > 0
+                                                            ? `Net Finished (−${fmtKg(procReusedInProd)} re-used)`
+                                                            : 'Net Finished Pool'}
+                                                </span>
+                                                <strong style={{ color: '#a78bfa', whiteSpace: 'nowrap' }}>{fmtKg(totalAvailFinished)} kg</strong>
+                                            </div>
+                                        </div>
+
+                                        {arrowEl}
+
+                                        {/* STAGE 4: Sales Dispatched & Finished Stock Left */}
+                                        <div
+                                            style={{
+                                                background: 'rgba(16, 185, 129, 0.05)',
+                                                padding: '0.85rem',
+                                                borderRadius: '0.8rem',
+                                                border: '1px solid var(--glass-border)',
+                                                borderTop: '3px solid #10b981',
+                                                position: 'relative',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.55rem',
+                                                minWidth: 0
+                                            }}
+                                            onMouseEnter={() => !isMobile && setHoveredCard('sales')}
+                                            onMouseLeave={() => !isMobile && setHoveredCard(null)}
+                                            onClick={() => isMobile && toggleHoverCard('sales')}
+                                        >
+                                            {hoveredCard === 'sales' && materialStats.salesDetails?.length > 0 &&
+                                                renderHoverList(
+                                                    'Sales Volume Breakdown',
+                                                    materialStats.salesDetails,
+                                                    (it) => {
+                                                        const u = (it.name || '').toUpperCase();
+                                                        return (u.includes('PASTE') || u.includes('PEELED') || u.includes('PROCESSED')) ? '#f472b6' : '#22d3ee';
+                                                    }
+                                                )
+                                            }
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                                                <span style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.35px', color: '#34d399' }}>
+                                                    4. Sales Volume
+                                                </span>
+                                                <span style={{ fontSize: '0.67rem', color: 'var(--text-secondary)' }}>Dispatched</span>
+                                            </div>
+                                            <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#34d399', lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>
+                                                {fmtKg(materialStats.sales, 2)} <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)' }}>kg</span>
+                                            </div>
+                                            <div style={{ flex: 1 }}>
+                                                {renderInlineTop2(materialStats.salesDetails, '#34d399')}
+                                            </div>
+                                            <div
+                                                title={`Finished Goods Balance: ${fmtKg(materialStats.sales, 2)} kg sold (${sellThroughPct.toFixed(1)}%) out of ${fmtKg(totalAvailFinished)} kg net finished pool → ${fmtKg(estFinishedLeft)} kg left`}
+                                                style={{ marginTop: 'auto', paddingTop: '0.45rem', borderTop: '1px solid rgba(255,255,255,0.06)' }}
+                                            >
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.35rem', fontSize: '0.69rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                                                    <span>Sold: <strong style={{ color: 'var(--text-primary)' }}>{sellThroughPct.toFixed(1)}%</strong></span>
+                                                    <strong style={{ color: estFinishedLeft < 0 ? '#f43f5e' : '#34d399', whiteSpace: 'nowrap' }}>
+                                                        Left: {fmtKg(estFinishedLeft)} kg
+                                                    </strong>
+                                                </div>
+                                                <div style={{ height: '3px', borderRadius: '999px', background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                                                    <div style={{ width: `${Math.min(100, Math.max(0, sellThroughPct))}%`, height: '100%', background: estFinishedLeft < 0 ? '#f43f5e' : '#10b981', borderRadius: '999px' }} />
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })()}
+
                         {/* Batch Operations Summary Section */}
                         {(isAdmin || hasPermission('batch.view')) && (
                             <div className="glass-panel" style={{ padding: '1.5rem', marginBottom: '2rem' }}>
@@ -3371,304 +4137,14 @@ const Dashboard = (props) => {
                             </div>
                         )}
 
-
-
-                        {/* Material Flow Analysis Section */}
-                        <div className="glass-panel" style={{ padding: '1.5rem', marginBottom: '2rem', position: 'relative', zIndex: 20 }}>
-                            <h3 style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <Activity size={20} color="#3b82f6" />
-                                Material Flow & Efficiency Analysis
-                            </h3>
-                            <div className="responsive-grid-4" style={{ marginBottom: '1.5rem' }}>
-                                {/* Opening Stock Card (Raw & Processed) */}
-                                <div
-                                    style={{ background: 'var(--glass-highlight)', padding: '1rem', borderRadius: '1rem', border: '1px solid var(--glass-highlight)', position: 'relative', cursor: 'help' }}
-                                    onMouseEnter={() => setHoveredCard('openingStock')}
-                                    onMouseLeave={() => setHoveredCard(null)}
-                                >
-                                    {hoveredCard === 'openingStock' && materialStats.openingStockDetails?.length > 0 && (
-                                        <div style={{
-                                            position: 'absolute',
-                                            top: '100%',
-                                            left: '0',
-                                            width: '100%',
-                                            background: 'var(--bg-secondary)',
-                                            border: '1px solid var(--glass-border)',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.75rem',
-                                            zIndex: 1000,
-                                            boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.5)',
-                                            marginTop: '0.5rem',
-                                            fontSize: '0.75rem'
-                                        }}>
-                                            <p style={{ fontWeight: 600, marginBottom: '0.5rem', color: 'var(--text-primary)', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.25rem' }}>Detailed Breakdown</p>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxHeight: '200px', overflowY: 'auto' }}>
-                                                {materialStats.openingStockDetails.map((item, idx) => (
-                                                    <div key={idx} style={{
-                                                        display: 'grid',
-                                                        gridTemplateColumns: '12px 1fr auto',
-                                                        alignItems: 'center',
-                                                        gap: '0.5rem',
-                                                        padding: '0.25rem 0'
-                                                    }}>
-                                                        <div style={{
-                                                            width: '8px',
-                                                            height: '8px',
-                                                            borderRadius: '50%',
-                                                            background: item.type === 'Raw' ? '#22d3ee' : '#f472b6'
-                                                        }} />
-                                                        <span style={{ color: 'var(--text-primary)', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                            {item.name.replace(/^OS\s*-\s*/i, '')}
-                                                        </span>
-                                                        <span style={{ color: 'var(--text-primary)', fontWeight: 500, fontSize: '0.8rem', textAlign: 'right' }}>
-                                                            {item.weight.toLocaleString()} <span style={{ fontSize: '0.85em', color: 'var(--text-secondary)' }}>kg</span>
-                                                        </span>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
-                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', marginBottom: '0.75rem' }}>Opening Stock</p>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                                            <span style={{ fontSize: '0.75rem', color: '#22d3ee', fontWeight: 500 }}>Raw</span>
-                                            <span style={{ fontSize: '1.125rem', fontWeight: 600, color: '#22d3ee' }}>
-                                                {materialStats.rawOpeningStock.toLocaleString()} <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>kg</span>
-                                            </span>
-                                        </div>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', borderTop: '1px solid var(--glass-highlight)', paddingTop: '0.5rem' }}>
-                                            <span style={{ fontSize: '0.75rem', color: '#f472b6', fontWeight: 500 }}>Processed</span>
-                                            <span style={{ fontSize: '1.125rem', fontWeight: 600, color: '#f472b6' }}>
-                                                {materialStats.processedOpeningStock.toLocaleString()} <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>kg</span>
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* Procurement Card */}
-                                <div
-                                    style={{ background: 'var(--glass-highlight)', padding: '1rem', borderRadius: '1rem', border: '1px solid var(--glass-highlight)', position: 'relative', cursor: 'help' }}
-                                    onMouseEnter={() => setHoveredCard('procurement')}
-                                    onMouseLeave={() => setHoveredCard(null)}
-                                >
-                                    {/* Hover Tooltip - Styled exactly like Opening Stock */}
-                                    {hoveredCard === 'procurement' && materialStats.procurementDetails && materialStats.procurementDetails.length > 0 && (
-                                        <div style={{
-                                            position: 'absolute',
-                                            top: '100%',
-                                            left: '0',
-                                            width: '100%',
-                                            background: 'var(--bg-secondary)',
-                                            border: '1px solid var(--glass-border)',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.75rem',
-                                            zIndex: 1000,
-                                            boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.5)',
-                                            marginTop: '0.5rem',
-                                            fontSize: '0.75rem'
-                                        }}>
-                                            <p style={{ fontWeight: 600, marginBottom: '0.5rem', color: 'var(--text-primary)', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.25rem' }}>Detailed Breakdown</p>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxHeight: '200px', overflowY: 'auto' }}>
-                                                {materialStats.procurementDetails.slice(0, 8).map((item, idx) => (
-                                                    <div key={idx} style={{
-                                                        display: 'grid',
-                                                        gridTemplateColumns: '12px 1fr auto',
-                                                        alignItems: 'center',
-                                                        gap: '0.5rem',
-                                                        padding: '0.25rem 0'
-                                                    }}>
-                                                        <div style={{
-                                                            width: '8px',
-                                                            height: '8px',
-                                                            borderRadius: '50%',
-                                                            background: '#f59e0b' // Amber for Procurement
-                                                        }} />
-                                                        <span style={{ color: 'var(--text-primary)', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                            {item.name}
-                                                        </span>
-                                                        <span style={{ color: 'var(--text-primary)', fontWeight: 500, fontSize: '0.8rem', textAlign: 'right' }}>
-                                                            {item.weight.toLocaleString()} <span style={{ fontSize: '0.85em', color: 'var(--text-secondary)' }}>kg</span>
-                                                        </span>
-                                                    </div>
-                                                ))}
-                                                {materialStats.procurementDetails.length > 8 && (
-                                                    <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontStyle: 'italic', marginTop: '0.25rem' }}>
-                                                        + {materialStats.procurementDetails.length - 8} others
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', marginBottom: '0.5rem' }}>Total Procurement</p>
-                                    <div style={{ fontSize: '1.5rem', fontWeight: 600, color: '#f59e0b' }}>
-                                        {materialStats.procurement.toLocaleString()} <span style={{ fontSize: '1rem', color: 'var(--text-secondary)' }}>kg</span>
-                                    </div>
-                                    <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.5rem' }}>Fresh Input</p>
-                                </div>
-
-                                {/* Production Card (Includes Processed OS) */}
-                                <div
-                                    style={{ background: 'var(--glass-highlight)', padding: '1rem', borderRadius: '1rem', border: '1px solid var(--glass-highlight)', position: 'relative', cursor: 'help' }}
-                                    onMouseEnter={() => setHoveredCard('production')}
-                                    onMouseLeave={() => setHoveredCard(null)}
-                                >
-                                    {/* Hover Tooltip - Styled exactly like Opening Stock */}
-                                    {hoveredCard === 'production' && materialStats.productionDetails && materialStats.productionDetails.length > 0 && (
-                                        <div style={{
-                                            position: 'absolute',
-                                            top: '100%',
-                                            left: '0',
-                                            width: '100%',
-                                            background: 'var(--bg-secondary)',
-                                            border: '1px solid var(--glass-border)',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.75rem',
-                                            zIndex: 1000,
-                                            boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.5)',
-                                            marginTop: '0.5rem',
-                                            fontSize: '0.75rem'
-                                        }}>
-                                            <p style={{ fontWeight: 600, marginBottom: '0.5rem', color: 'var(--text-primary)', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.25rem' }}>Detailed Breakdown</p>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxHeight: '200px', overflowY: 'auto' }}>
-                                                {materialStats.productionDetails.slice(0, 8).map((item, idx) => (
-                                                    <div key={idx} style={{
-                                                        display: 'grid',
-                                                        gridTemplateColumns: '12px 1fr auto',
-                                                        alignItems: 'center',
-                                                        gap: '0.5rem',
-                                                        padding: '0.25rem 0'
-                                                    }}>
-                                                        <div style={{
-                                                            width: '8px',
-                                                            height: '8px',
-                                                            borderRadius: '50%',
-                                                            background: '#3b82f6' // Blue for Production
-                                                        }} />
-                                                        <span style={{ color: 'var(--text-primary)', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                            {item.name}
-                                                        </span>
-                                                        <span style={{ color: 'var(--text-primary)', fontWeight: 500, fontSize: '0.8rem', textAlign: 'right' }}>
-                                                            {item.weight.toLocaleString()} <span style={{ fontSize: '0.85em', color: 'var(--text-secondary)' }}>kg</span>
-                                                        </span>
-                                                    </div>
-                                                ))}
-                                                {materialStats.productionDetails.length > 8 && (
-                                                    <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontStyle: 'italic', marginTop: '0.25rem' }}>
-                                                        + {materialStats.productionDetails.length - 8} others
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', marginBottom: '0.5rem' }}>Total Production</p>
-                                    <div style={{ fontSize: '1.5rem', fontWeight: 600, color: '#3b82f6' }}>
-                                        {(materialStats.production + materialStats.processedOpeningStock).toLocaleString()} <span style={{ fontSize: '1rem', color: 'var(--text-secondary)' }}>kg</span>
-                                    </div>
-                                    <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.5rem' }}>
-                                        Output <span style={{ color: '#8b5cf6', fontSize: '0.75rem' }}>(+ {materialStats.processedOpeningStock.toLocaleString()} OS)</span>
-                                    </p>
-                                </div>
-
-                                {/* Sales Volume Card */}
-                                <div
-                                    className="group relative"
-                                    style={{ background: 'var(--glass-highlight)', padding: '1rem', borderRadius: '1rem', border: '1px solid var(--glass-highlight)', position: 'relative', cursor: 'help' }}
-                                    onMouseEnter={() => setHoveredCard('sales')}
-                                    onMouseLeave={() => setHoveredCard(null)}
-                                >
-                                    {/* Hover Tooltip */}
-                                    {hoveredCard === 'sales' && materialStats.salesDetails && materialStats.salesDetails.length > 0 && (
-                                        <div style={{
-                                            position: 'absolute',
-                                            top: '100%',
-                                            left: '0',
-                                            width: '100%',
-                                            background: 'var(--bg-secondary)',
-                                            border: '1px solid var(--glass-border)',
-                                            borderRadius: '0.5rem',
-                                            padding: '0.75rem',
-                                            zIndex: 1000,
-                                            boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.5)',
-                                            marginTop: '0.5rem',
-                                            fontSize: '0.75rem'
-                                        }}>
-                                            <p style={{ fontWeight: 600, marginBottom: '0.5rem', color: 'var(--text-primary)', borderBottom: '1px solid var(--glass-border)', paddingBottom: '0.25rem' }}>Sales Breakdown (Live)</p>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', maxHeight: '200px', overflowY: 'auto' }}>
-                                                {materialStats.salesDetails.slice(0, 8).map((item, idx) => {
-                                                    const nameUpper = (item.name || '').toUpperCase();
-                                                    const isProcessed = nameUpper.includes('PASTE') || nameUpper.includes('PEELED') || nameUpper.includes('PROCESSED');
-                                                    const dotColor = isProcessed ? '#f472b6' : '#22d3ee';
-                                                    console.log(`SalesItem: ${item.name} | Processed: ${isProcessed} | Color: ${dotColor}`);
-                                                    return (
-                                                        <div key={idx} style={{
-                                                            display: 'grid',
-                                                            gridTemplateColumns: '12px 1fr auto',
-                                                            alignItems: 'center',
-                                                            gap: '0.5rem',
-                                                            padding: '0.25rem 0'
-                                                        }}>
-                                                            <div style={{
-                                                                width: '8px',
-                                                                height: '8px',
-                                                                borderRadius: '50%',
-                                                                background: dotColor
-                                                            }} />
-                                                            <span style={{ color: 'var(--text-primary)', fontSize: '0.8rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                                {item.name}
-                                                            </span>
-                                                            <span style={{ color: 'var(--text-primary)', fontWeight: 500, fontSize: '0.8rem', textAlign: 'right' }}>
-                                                                {item.weight.toLocaleString()} <span style={{ fontSize: '0.85em', color: 'var(--text-secondary)' }}>qty</span>
-                                                            </span>
-                                                        </div>
-                                                    )
-                                                })}
-                                                {materialStats.salesDetails.length > 8 && (
-                                                    <div style={{ textAlign: 'center', color: 'var(--text-secondary)', fontStyle: 'italic', marginTop: '0.25rem' }}>
-                                                        + {materialStats.salesDetails.length - 8} others
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', marginBottom: '0.5rem' }}>Sales Volume</p>
-                                    <div style={{ fontSize: '1.5rem', fontWeight: 600, color: '#10b981' }}>
-                                        {materialStats.sales.toLocaleString('en-IN', { maximumFractionDigits: 2 })} <span style={{ fontSize: '1rem', color: 'var(--text-secondary)' }}>kg</span>
-                                    </div>
-                                    <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.5rem' }}>Sold to Customers</p>
-                                </div>
-                            </div>
-
-                            {/* Efficiency Bar Check */}
-                            {materialStats.productionInput > 0 && (
-                                <div style={{ marginTop: '1rem' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem', fontSize: '0.875rem' }}>
-                                        <span>Production Efficiency (Input vs Paste/Peeled)</span>
-                                        <span>{((materialStats.production / materialStats.productionInput) * 100).toFixed(1)}% Yield</span>
-                                    </div>
-                                    <div style={{ width: '100%', height: '8px', background: 'var(--glass-border)', borderRadius: '4px', overflow: 'hidden' }}>
-                                        <div style={{
-                                            width: Math.min((materialStats.production / materialStats.productionInput) * 100, 100) + '%',
-                                            height: '100%',
-                                            background: 'linear-gradient(90deg, #3b82f6, #60a5fa)',
-                                            borderRadius: '4px'
-                                        }}></div>
-                                    </div>
-                                    <p style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.4rem', fontStyle: 'italic' }}>
-                                        * Based on material inputs vs finished products (Pastes & Peeled).
-                                    </p>
-                                </div>
-                            )}
-
-                        </div>
-
-
-
                         <Charts
                             transactions={filteredTransactions}
+                            allTransactions={data.transactions}
+                            discounts={filteredDiscounts}
+                            allDiscounts={invoiceDiscounts}
                             selectedMonth={selectedMonth}
+                            selectedYear={selectedYear}
+                            targetMargin={parseFloat(alertSettings.alert_net_margin_threshold) || 15}
                         />
                     </>
                 )
@@ -5045,6 +5521,7 @@ const Dashboard = (props) => {
 
 
 
+            <Suspense fallback={<TabLoadingFallback />}>
             {activeTab === 'stock' && <StockDashboard productionData={props.productionData} salesData={filteredTransactions} procurementData={props.summaryData} selectedMonth={selectedMonth} selectedYear={selectedYear} isAdmin={isAdmin} closedMonths={closedMonths} closingsByMonth={closingsByMonth} />}
             {activeTab === 'production' && (
                 <ProductionDashboard
@@ -5130,6 +5607,7 @@ const Dashboard = (props) => {
                     <InvestmentsDashboard isAdmin={isAdmin} canWrite={isAdmin || hasPermission('dashboard.investments.write')} />
                 )
             }
+            </Suspense>
 
             {showGapModal && (
                 <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem', backdropFilter: 'blur(4px)' }} onClick={() => setShowGapModal(false)}>

@@ -37,7 +37,7 @@ export const Card = ({ title, value, icon: Icon, trend, color, isPercentage, typ
     </div>
 );
 
-const SummaryCards = ({ data = [], manualExpenses = {}, overrideSales, overrideInvoiceCount, totalReturns = 0, serviceRevenue = 0, customerBalance = 0, pendingSupplierPayments = 0, totalPaidToSuppliers = 0, prevMonthProfit = 0, currentMonthProfit = 0, lastMonthPaidProfit = 0, isAdmin = false, isOverall = false, children }) => {
+const SummaryCards = ({ data = [], manualExpenses = {}, overrideSales, overrideInvoiceCount, totalReturns = 0, serviceRevenue = 0, salesComparison = null, customerBalance = 0, pendingSupplierPayments = 0, totalPaidToSuppliers = 0, prevMonthProfit = 0, currentMonthProfit = 0, lastMonthPaidProfit = 0, isAdmin = false, isOverall = false, children }) => {
     const stats = useMemo(() => {
         let summarySales = 0;
         let summaryProfit = 0;
@@ -106,17 +106,14 @@ const SummaryCards = ({ data = [], manualExpenses = {}, overrideSales, overrideI
             }
         });
 
-        // Add Manual Expenses (Only if not using Summary Override? No, manual expenses might still apply)
+        // Add Manual Expenses
         expenses += (parseFloat(manualExpenses.salary) || 0);
         expenses += (parseFloat(manualExpenses.daily) || 0);
 
         // [FIX] Granular Preference Logic
-        // If we have granular sales, IGNORE the summarySales accumulator (to avoid double count).
-        // If we ONLY have summarySales, use that.
         if (sales === 0 && summarySales > 0) {
             sales = summarySales;
         }
-        // Else: sales (granular) is kept as is.
 
         // [FIX] Use overrides if provided (from Dashboard's deduplicated logic)
         if (overrideSales !== undefined) {
@@ -124,30 +121,62 @@ const SummaryCards = ({ data = [], manualExpenses = {}, overrideSales, overrideI
         }
 
         let netProfit = sales - expenses - (totalReturns || 0);
-        if (summarySales > 0) {
-            // [FIX] User Request: Net Profit MUST be (Sales - Expenses - Returns).
-        }
-
         const margin = sales > 0 ? (netProfit / sales) * 100 : 0;
 
         // Total Invoices
         const invoiceCount = (overrideInvoiceCount !== undefined) ? overrideInvoiceCount : (invoiceSet.size + legacyInvoiceCount);
 
         return { sales, expenses, netProfit, margin, invoiceCount };
-    }, [data, manualExpenses, overrideSales, overrideInvoiceCount]);
+    }, [data, manualExpenses, overrideSales, overrideInvoiceCount, totalReturns]);
 
     const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val);
+    const formatCompact = (val) => {
+        const abs = Math.abs(val || 0);
+        const sign = val < 0 ? '-' : '';
+        if (abs >= 100000) return `${sign}₹${(abs / 100000).toFixed(2)}L`;
+        if (abs >= 1000) return `${sign}₹${(abs / 1000).toFixed(1)}K`;
+        return `${sign}₹${Math.round(abs)}`;
+    };
 
-    const salesSubtext = serviceRevenue > 0 ? (
-        <span>
-            {stats.invoiceCount} Invoices (Includes{' '}
-            <span style={{ color: '#10b981', fontWeight: 'bold' }}>
-                {formatCurrency(serviceRevenue)}
-            </span>{' '}
-            NFS Wages)
-        </span>
-    ) : (
-        `${stats.invoiceCount} Invoices`
+    const salesSubtext = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.28rem' }}>
+            <div>
+                {serviceRevenue > 0 ? (
+                    <span>
+                        {stats.invoiceCount} Invoices (Includes{' '}
+                        <span style={{ color: '#10b981', fontWeight: 'bold' }}>
+                            {formatCurrency(serviceRevenue)}
+                        </span>{' '}
+                        NFS Wages)
+                    </span>
+                ) : (
+                    `${stats.invoiceCount} Invoices`
+                )}
+            </div>
+            {salesComparison && salesComparison.prevMtdSales > 0 && (
+                <div
+                    title={`MTD (${salesComparison.currRangeLabel}): ${formatCurrency(salesComparison.currMtdSales)} vs ${salesComparison.prevRangeLabel}: ${formatCurrency(salesComparison.prevMtdSales)}${salesComparison.sameDayLabel ? `\nSame Date (${salesComparison.sameDayLabel}): ${formatCurrency(salesComparison.currDaySales)} vs ${salesComparison.prevSameDayLabel}: ${formatCurrency(salesComparison.prevDaySales)}` : ''}`}
+                    style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.3rem',
+                        fontSize: '0.7rem',
+                        fontWeight: 600,
+                        flexWrap: 'wrap'
+                    }}
+                >
+                    <span style={{
+                        color: salesComparison.diffPct >= 0 ? '#34d399' : '#f87171',
+                        fontWeight: 700
+                    }}>
+                        {salesComparison.diffPct >= 0 ? '▲' : '▼'} {salesComparison.diffPct >= 0 ? '+' : ''}{salesComparison.diffPct.toFixed(1)}%
+                    </span>
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                        vs {salesComparison.prevRangeLabel} ({formatCompact(salesComparison.prevMtdSales)})
+                    </span>
+                </div>
+            )}
+        </div>
     );
 
     const bankFundBalance = (prevMonthProfit + currentMonthProfit) - customerBalance - lastMonthPaidProfit;

@@ -747,7 +747,7 @@ const AdminDataIngestion = () => {
                 const minDate = allDates[0];
                 const maxDate = allDates[allDates.length - 1];
 
-                const existingTxns = await fetchAllRecords('transactions', 'id, date, amount, item_name, invoice_no, payment_mode, customer_name', minDate, maxDate);
+                const existingTxns = await fetchAllRecords('transactions', 'id, date, amount, item_name, invoice_no, payment_mode, customer_name, quantity', minDate, maxDate);
 
                 const createTxSig = (t) => {
                     let d = String(t.date || '').trim();
@@ -761,16 +761,36 @@ const AdminDataIngestion = () => {
 
                 // Track pool of existing rows per signature so repeated line items on one invoice are matched 1-to-1
                 const existingSigPool = new Map();
+                // Track legacy Supplier_Payment rows (uploaded before Description/Bill Ref parsing) so re-upload upgrades them in-place without duplicating
+                const legacySupPayPool = new Map();
+                const createSupPayLegacyKey = (t) => {
+                    let d = String(t.date || '').trim();
+                    if (d.includes('T')) d = d.split('T')[0];
+                    const a = Number(t.amount || 0).toFixed(2);
+                    const c = String(t.customer_name || '').trim().toLowerCase();
+                    return `${d}|${a}|${c}`;
+                };
                 existingTxns.forEach(t => {
                     const sig = createTxSig(t);
                     if (!existingSigPool.has(sig)) existingSigPool.set(sig, []);
                     existingSigPool.get(sig).push(t);
+
+                    if (t.payment_mode === 'Supplier_Payment') {
+                        const descLower = String(t.item_name || '').toLowerCase();
+                        const hasRef = /ref\.?|p-\d+/i.test(descLower);
+                        if (!hasRef) {
+                            const lKey = createSupPayLegacyKey(t);
+                            if (!legacySupPayPool.has(lKey)) legacySupPayPool.set(lKey, []);
+                            legacySupPayPool.get(lKey).push(t);
+                        }
+                    }
                 });
 
                 // Map by invoice_no + item_name AND whole-invoice buckets to detect item swaps/replacements
                 const existingInvItemMap = new Map();
                 const existingSalesByInv = new Map();
                 existingTxns.forEach(t => {
+                    if (t.payment_mode === 'Supplier_Payment') return;
                     const inv = String(t.invoice_no || '').trim().toLowerCase();
                     const item = String(t.item_name || '').trim().toLowerCase();
                     if (inv && inv !== 'null' && inv !== 'undefined' && !inv.startsWith('inv-missing-')) {
@@ -803,9 +823,20 @@ const AdminDataIngestion = () => {
                     if (existing) {
                         if (
                             existing.payment_mode !== t.payment_mode ||
-                            (t.customer_name && existing.customer_name !== t.customer_name)
+                            (t.customer_name && existing.customer_name !== t.customer_name) ||
+                            Math.abs(Number(existing.quantity ?? 0) - Number(t.quantity ?? 0)) > 0.0001
                         ) {
                             updates.push({ ...t, id: existing.id });
+                        }
+                    } else if (t.payment_mode === 'Supplier_Payment') {
+                        // Upgrade matching legacy Supplier_Payment row (same date, amount, supplier without bill ref) in-place
+                        const lKey = createSupPayLegacyKey(t);
+                        const lPool = legacySupPayPool.get(lKey);
+                        const legacyExisting = (lPool && lPool.length > 0) ? lPool.shift() : null;
+                        if (legacyExisting) {
+                            updates.push({ ...t, id: legacyExisting.id });
+                        } else {
+                            uniqueTransactions.push(t);
                         }
                     } else {
                         // Check if an existing record exists with the same invoice number and item name
@@ -1189,7 +1220,7 @@ const AdminDataIngestion = () => {
                 const minDate = allDates[0];
                 const maxDate = allDates[allDates.length - 1];
 
-                const existingTxns = await fetchAllRecords('transactions', 'id, date, amount, item_name, invoice_no, payment_mode, customer_name', minDate, maxDate);
+                const existingTxns = await fetchAllRecords('transactions', 'id, date, amount, item_name, invoice_no, payment_mode, customer_name, quantity', minDate, maxDate);
 
                 const createTxSig = (t) => {
                     let d = String(t.date || '').trim();
@@ -1201,18 +1232,45 @@ const AdminDataIngestion = () => {
                     return `${d}|${a}|${i}|${cleanInv}`;
                 };
 
-                const existingTxMap = new Map();
-                existingTxns.forEach(t => existingTxMap.set(createTxSig(t), t));
+                const existingSigPool = new Map();
+                const legacySupPayPreviewPool = new Map();
+                const createSupPayLegacyKey = (t) => {
+                    let d = String(t.date || '').trim();
+                    if (d.includes('T')) d = d.split('T')[0];
+                    const a = Number(t.amount || 0).toFixed(2);
+                    const c = String(t.customer_name || '').trim().toLowerCase();
+                    return `${d}|${a}|${c}`;
+                };
+                existingTxns.forEach(t => {
+                    const sig = createTxSig(t);
+                    if (!existingSigPool.has(sig)) existingSigPool.set(sig, []);
+                    existingSigPool.get(sig).push(t);
+                    if (t.payment_mode === 'Supplier_Payment' && !/ref\.?|p-\d+/i.test(String(t.item_name || ''))) {
+                        const lKey = createSupPayLegacyKey(t);
+                        if (!legacySupPayPreviewPool.has(lKey)) legacySupPayPreviewPool.set(lKey, []);
+                        legacySupPayPreviewPool.get(lKey).push(t);
+                    }
+                });
 
                 formattedData.forEach(t => {
                     const sig = createTxSig(t);
-                    const existing = existingTxMap.get(sig);
+                    const pool = existingSigPool.get(sig);
+                    const existing = (pool && pool.length > 0) ? pool.shift() : null;
 
                     if (!existing) {
+                        if (t.payment_mode === 'Supplier_Payment') {
+                            const lPool = legacySupPayPreviewPool.get(createSupPayLegacyKey(t));
+                            if (lPool && lPool.length > 0) {
+                                lPool.shift();
+                                updateCount++;
+                                return;
+                            }
+                        }
                         newCount++;
                     } else if (
                         existing.payment_mode !== t.payment_mode ||
-                        (t.customer_name && existing.customer_name !== t.customer_name)
+                        (t.customer_name && existing.customer_name !== t.customer_name) ||
+                        Math.abs(Number(existing.quantity ?? 0) - Number(t.quantity ?? 0)) > 0.0001
                     ) {
                         updateCount++;
                     } else {

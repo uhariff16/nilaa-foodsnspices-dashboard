@@ -1,9 +1,15 @@
 import React, { useMemo, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { Package, Truck, IndianRupee, Layers } from 'lucide-react';
 import gingerIcon from '../assets/ginger.png';
 import garlicIcon from '../assets/garlic.png';
 import PurchasePendingWidget from './PurchasePendingWidget';
+import {
+    computePeriodBillPayments,
+    extractBillRefFromPayment,
+    normalizeBillNo
+} from '../utils/supplierPaymentUtils';
 
 const COLORS = ['#FCD34D', '#E0E7FF', '#34D399', '#F87171', '#60A5FA', '#A78BFA', '#F471B5'];
 
@@ -93,6 +99,9 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
     const [supplierSort, setSupplierSort] = useState({ key: 'balance', direction: 'desc' });
     const [ledgerSort, setLedgerSort] = useState({ key: 'date', direction: 'desc' });
     const [expandedSupplier, setExpandedSupplier] = useState(null);
+    const [supplierModalFilter, setSupplierModalFilter] = useState('all'); // 'all' | 'paid' | 'partial' | 'unpaid'
+    const [supplierModalView, setSupplierModalView] = useState('bills'); // 'bills' | 'payments'
+    const [paymentViewMode, setPaymentViewMode] = useState('month'); // 'month' | 'alltime'
 
     useEffect(() => {
         const handleResize = () => setIsMobile(window.innerWidth < 1024);
@@ -378,6 +387,75 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
         return result;
     }, [allTimePurchases, supplierPayments, supplierSearch, supplierSort]);
 
+    // Bill-reference matched payments for the selected month / period
+    const periodBillData = useMemo(() => computePeriodBillPayments({
+        purchases,
+        supplierPayments,
+        selectedMonth,
+        selectedYear
+    }), [purchases, supplierPayments, selectedMonth, selectedYear]);
+
+    // Bill-reference matched payments across ALL TIME (for All-Time Ledger bill statuses)
+    const allTimeBillData = useMemo(() => computePeriodBillPayments({
+        purchases,
+        supplierPayments,
+        selectedMonth: 'Overall',
+        selectedYear: ''
+    }), [purchases, supplierPayments]);
+
+    const allTimeBillsBySupplier = useMemo(() => {
+        const map = new Map();
+        (allTimeBillData.supplierBreakdown || []).forEach(s => {
+            map.set(s.supplier, s.bills || []);
+        });
+        return map;
+    }, [allTimeBillData.supplierBreakdown]);
+
+    const periodSupplierSummary = useMemo(() => {
+        let result = (periodBillData.supplierBreakdown || []).map(s => [
+            s.supplier,
+            {
+                amount: s.billed,
+                paid: s.paid,
+                balance: s.balance,
+                count: s.billCount,
+                bills: s.bills
+            }
+        ]);
+
+        if (supplierSearch) {
+            const ss = supplierSearch.toLowerCase();
+            result = result.filter(([supplier]) => supplier.toLowerCase().includes(ss));
+        }
+
+        result.sort((a, b) => {
+            const statsA = a[1];
+            const statsB = b[1];
+            let valA, valB;
+            if (supplierSort.key === 'supplier') {
+                valA = a[0].toLowerCase();
+                valB = b[0].toLowerCase();
+            } else if (supplierSort.key === 'billed') {
+                valA = statsA.amount;
+                valB = statsB.amount;
+            } else if (supplierSort.key === 'paid') {
+                valA = statsA.paid;
+                valB = statsB.paid;
+            } else {
+                valA = statsA.balance;
+                valB = statsB.balance;
+            }
+            if (valA < valB) return supplierSort.direction === 'asc' ? -1 : 1;
+            if (valA > valB) return supplierSort.direction === 'asc' ? 1 : -1;
+            return 0;
+        });
+
+        return result;
+    }, [periodBillData.supplierBreakdown, supplierSearch, supplierSort]);
+
+    const activeSupplierSummary = paymentViewMode === 'month' ? periodSupplierSummary : supplierSummary;
+    const periodLabel = selectedMonth === 'Overall' ? (selectedYear ? `Year ${selectedYear}` : 'All Time') : selectedMonth;
+
 
     // Helpers
     const formatDate = (dateStr) => {
@@ -544,8 +622,44 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                     height: isMobile ? 'auto' : '450px',
                     maxHeight: isMobile ? '400px' : '450px'
                 }}>
-                    <div style={{ padding: '1rem', background: 'rgba(56, 189, 248, 0.1)', borderBottom: '1px solid rgba(56, 189, 248, 0.2)', fontWeight: 600, color: '#38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                        <span>Supplier Payments & Balances</span>
+                    <div style={{ padding: '0.85rem 1rem', background: 'rgba(56, 189, 248, 0.1)', borderBottom: '1px solid rgba(56, 189, 248, 0.2)', fontWeight: 600, color: '#38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <span>Supplier Payments & Balances</span>
+                            <div style={{ display: 'inline-flex', background: 'rgba(0,0,0,0.25)', borderRadius: '0.45rem', padding: '2px', border: '1px solid rgba(56, 189, 248, 0.25)' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => { setPaymentViewMode('month'); setExpandedSupplier(null); }}
+                                    style={{
+                                        padding: '0.2rem 0.5rem',
+                                        borderRadius: '0.35rem',
+                                        border: 'none',
+                                        fontSize: '0.7rem',
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                        background: paymentViewMode === 'month' ? '#38bdf8' : 'transparent',
+                                        color: paymentViewMode === 'month' ? '#0f172a' : 'var(--text-secondary)'
+                                    }}
+                                >
+                                    {periodLabel} Bills
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setPaymentViewMode('alltime'); setExpandedSupplier(null); }}
+                                    style={{
+                                        padding: '0.2rem 0.5rem',
+                                        borderRadius: '0.35rem',
+                                        border: 'none',
+                                        fontSize: '0.7rem',
+                                        fontWeight: 600,
+                                        cursor: 'pointer',
+                                        background: paymentViewMode === 'alltime' ? '#38bdf8' : 'transparent',
+                                        color: paymentViewMode === 'alltime' ? '#0f172a' : 'var(--text-secondary)'
+                                    }}
+                                >
+                                    All-Time
+                                </button>
+                            </div>
+                        </div>
                         <input 
                             type="text" 
                             placeholder="Search supplier..." 
@@ -555,70 +669,83 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                         />
                     </div>
                     <div style={{ overflowX: 'auto', display: 'flex', flexDirection: 'column', flex: 1 }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', padding: '0.5rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.05)', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', minWidth: isMobile ? '460px' : 'auto' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', padding: '0.55rem 1rem', gap: '0.5rem', borderBottom: '1px solid rgba(255,255,255,0.08)', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.03em', minWidth: isMobile ? '460px' : 'auto' }}>
                             <div style={{ cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'supplier', direction: supplierSort.key === 'supplier' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Supplier {supplierSort.key === 'supplier' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
                             <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'billed', direction: supplierSort.key === 'billed' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Billed {supplierSort.key === 'billed' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
                             <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'paid', direction: supplierSort.key === 'paid' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Paid {supplierSort.key === 'paid' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
                             <div style={{ textAlign: 'right', cursor: 'pointer' }} onClick={() => setSupplierSort({ key: 'balance', direction: supplierSort.key === 'balance' && supplierSort.direction === 'asc' ? 'desc' : 'asc' })}>Balance {supplierSort.key === 'balance' ? (supplierSort.direction === 'asc' ? '↑' : '↓') : ''}</div>
                         </div>
                         <div className="custom-scrollbar" style={{ overflowY: 'auto', flex: 1, minWidth: isMobile ? '460px' : 'auto' }}>
-                            {supplierSummary.map(([supplier, stats], index) => (
-                                <div key={index} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                            {activeSupplierSummary.map(([supplier, stats], index) => {
+                                const isSelected = expandedSupplier === supplier;
+                                const fmtRs = (v) => `₹${Math.round(Number(v || 0)).toLocaleString('en-IN')}`;
+                                return (
+                                <div key={index} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
                                     <div 
                                         style={{
                                             display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', alignItems: 'center',
-                                            padding: '0.75rem 1rem', gap: '0.5rem', cursor: 'pointer',
-                                            background: expandedSupplier === supplier ? 'rgba(255,255,255,0.05)' : 'transparent',
-                                            transition: 'background 0.2s ease'
+                                            padding: '0.72rem 1rem', gap: '0.5rem', cursor: 'pointer',
+                                            background: isSelected ? 'rgba(56, 189, 248, 0.1)' : 'transparent',
+                                            transition: 'background 0.15s ease',
+                                            fontVariantNumeric: 'tabular-nums'
                                         }}
-                                        onClick={() => setExpandedSupplier(expandedSupplier === supplier ? null : supplier)}
+                                        onClick={() => {
+                                            setSupplierModalFilter('all');
+                                            setSupplierModalView('bills');
+                                            setExpandedSupplier(supplier);
+                                        }}
+                                        onMouseOver={(e) => { if (!isSelected) e.currentTarget.style.background = 'rgba(255,255,255,0.04)'; }}
+                                        onMouseOut={(e) => { if (!isSelected) e.currentTarget.style.background = 'transparent'; }}
+                                        title={`Click to view ${supplier} bill & payment breakdown`}
                                     >
-                                        <div style={{ minWidth: 0 }}>
-                                            <div style={{ fontWeight: 500, color: 'var(--text-primary)', fontSize: '0.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{supplier}</div>
-                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{stats.count} Bills</div>
-                                        </div>
-                                        <div style={{ fontWeight: 600, color: '#38bdf8', fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.amount.toLocaleString('en-IN')}</div>
-                                        <div style={{ fontWeight: 600, color: '#34D399', fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.paid.toLocaleString('en-IN')}</div>
-                                        <div style={{ fontWeight: 700, color: stats.balance > 0 ? '#f43f5e' : (stats.balance < 0 ? '#34D399' : 'var(--text-secondary)'), fontSize: '0.9rem', textAlign: 'right' }}>₹{stats.balance.toLocaleString('en-IN')}</div>
-                                    </div>
-                                    
-                                    {/* Expanded Payment History */}
-                                    {expandedSupplier === supplier && (
-                                        <div style={{ padding: '1rem', background: 'rgba(0,0,0,0.2)', fontSize: '0.8rem' }}>
-                                            <div style={{ marginBottom: '0.5rem', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', justifyContent: 'space-between' }}>
-                                                <span>Payment History</span>
-                                                <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{stats.payments.length} Records</span>
+                                        <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                            <div style={{ minWidth: 0, flex: 1 }}>
+                                                <div style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.88rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{supplier}</span>
+                                                    <span style={{ fontSize: '0.72rem', color: '#38bdf8', opacity: 0.75, flexShrink: 0 }}>↗</span>
+                                                </div>
+                                                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>{stats.count} {stats.count === 1 ? 'Bill' : 'Bills'}</div>
                                             </div>
-                                            {stats.payments.length === 0 ? (
-                                                <div style={{ color: 'var(--text-muted)', fontStyle: 'italic', padding: '0.5rem 0' }}>No payment records found.</div>
-                                            ) : (
-                                                stats.payments.sort((a, b) => (b.parsedDate || b.date).localeCompare(a.parsedDate || a.date)).map((pay, i) => (
-                                                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.35rem 0', color: 'var(--text-secondary)', borderBottom: i < stats.payments.length - 1 ? '1px dashed rgba(255,255,255,0.05)' : 'none' }}>
-                                                        <span style={{ color: '#34D399', fontWeight: 600 }}>₹{(pay.parsedAmount || 0).toLocaleString('en-IN')}</span>
-                                                        <span>{formatDate(pay.parsedDate || pay.date)}</span>
-                                                    </div>
-                                                ))
-                                            )}
                                         </div>
-                                    )}
+                                        <div style={{ fontWeight: 600, color: '#38bdf8', fontSize: '0.88rem', textAlign: 'right' }}>{fmtRs(stats.amount)}</div>
+                                        <div style={{ fontWeight: 600, color: '#34D399', fontSize: '0.88rem', textAlign: 'right' }}>{fmtRs(stats.paid)}</div>
+                                        <div style={{ fontWeight: 700, color: stats.balance > 0 ? '#f43f5e' : '#34D399', fontSize: '0.88rem', textAlign: 'right' }}>{fmtRs(stats.balance)}</div>
+                                    </div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
+                        {paymentViewMode === 'month' && periodBillData.periodPaymentsSummary.paidInPeriodForOtherBills > 0 && (
+                            <div style={{ padding: '0.4rem 1rem', background: 'rgba(56, 189, 248, 0.08)', borderTop: '1px solid rgba(56, 189, 248, 0.2)', fontSize: '0.72rem', color: '#7dd3fc', minWidth: isMobile ? '460px' : 'auto' }}>
+                                + ₹{Math.round(periodBillData.periodPaymentsSummary.paidInPeriodForOtherBills).toLocaleString('en-IN')} also paid in {periodLabel} toward prior-month bills
+                            </div>
+                        )}
+                        {paymentViewMode === 'month' && periodBillData.periodPaymentsSummary.unlinkedPaymentsInPeriod > 0 && (
+                            <div
+                                title={`Re-upload the ${periodLabel} Supplier Payment History Excel in Admin → Data Ingestion (use Force Re-analyze & Ingest if flagged as duplicate) to link these payments to their bills.`}
+                                style={{ padding: '0.4rem 1rem', background: 'rgba(245, 158, 11, 0.1)', borderTop: '1px solid rgba(245, 158, 11, 0.25)', fontSize: '0.72rem', color: '#fde68a', minWidth: isMobile ? '460px' : 'auto', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                            >
+                                ⚠ ₹{Math.round(periodBillData.periodPaymentsSummary.unlinkedPaymentsInPeriod).toLocaleString('en-IN')} in {periodLabel} payments not linked to bills yet — re-upload payment sheet in Admin
+                            </div>
+                        )}
                         {/* Summary Row */}
                         <div style={{
                             display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', alignItems: 'center', gap: '0.5rem',
-                            padding: '0.75rem 1rem', background: 'rgba(56, 189, 248, 0.05)', borderTop: '1px solid rgba(56, 189, 248, 0.2)',
-                            minWidth: isMobile ? '460px' : 'auto'
+                            padding: '0.75rem 1rem', background: 'rgba(56, 189, 248, 0.06)', borderTop: '1px solid rgba(56, 189, 248, 0.25)',
+                            minWidth: isMobile ? '460px' : 'auto',
+                            fontVariantNumeric: 'tabular-nums'
                         }}>
-                            <div style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: '0.9rem' }}>TOTAL SUMMARY</div>
-                            <div style={{ fontWeight: 700, color: '#38bdf8', fontSize: '0.95rem', textAlign: 'right' }}>
-                                ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.amount || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            <div style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: '0.88rem' }}>
+                                {paymentViewMode === 'month' ? `${periodLabel.toUpperCase()} TOTAL` : 'TOTAL SUMMARY'}
                             </div>
-                            <div style={{ fontWeight: 700, color: '#34D399', fontSize: '0.95rem', textAlign: 'right' }}>
-                                ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.paid || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            <div style={{ fontWeight: 700, color: '#38bdf8', fontSize: '0.92rem', textAlign: 'right' }}>
+                                ₹{Math.round(activeSupplierSummary.reduce((sum, [_, s]) => sum + (s.amount || 0), 0)).toLocaleString('en-IN')}
                             </div>
-                            <div style={{ fontWeight: 800, color: supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) > 0 ? '#f43f5e' : (supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) < 0 ? '#34D399' : 'var(--text-secondary)'), fontSize: '0.95rem', textAlign: 'right' }}>
-                                ₹{supplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                            <div style={{ fontWeight: 700, color: '#34D399', fontSize: '0.92rem', textAlign: 'right' }}>
+                                ₹{Math.round(activeSupplierSummary.reduce((sum, [_, s]) => sum + (s.paid || 0), 0)).toLocaleString('en-IN')}
+                            </div>
+                            <div style={{ fontWeight: 800, color: activeSupplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0) > 0 ? '#f43f5e' : '#34D399', fontSize: '0.92rem', textAlign: 'right' }}>
+                                ₹{Math.round(activeSupplierSummary.reduce((sum, [_, s]) => sum + (s.balance || 0), 0)).toLocaleString('en-IN')}
                             </div>
                         </div>
                     </div>
@@ -669,11 +796,31 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
                                 const unitPrice = qty > 0 ? (amount / qty) : 0;
                                 const supplierName = item.customerName || item.supplier || '-';
                                 const itemName = item.originalDesc || item.item_name || 'Item';
+                                const billNoRaw = item.invoice_no || item.invoiceNo || '';
+                                const billMatch = billNoRaw ? periodBillData.billByNo.get(normalizeBillNo(billNoRaw)) : null;
 
                                 return (
                                     <div key={i} style={{ display: 'grid', gridTemplateColumns: isMobile ? '80px 70px 150px 120px 60px 80px 100px' : '90px 80px 1fr 1fr 60px 80px 100px', padding: '0.5rem 0.75rem', borderBottom: '1px solid rgba(255,255,255,0.02)', fontSize: isMobile ? '0.8rem' : '0.95rem', alignItems: 'center', minWidth: isMobile ? '640px' : 'auto' }}>
                                         <div style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', whiteSpace: 'nowrap' }}>{formatDate(item.parsedDate || item.date)}</div>
-                                        <div style={{ color: 'var(--text-primary)', fontSize: '0.85rem', fontWeight: 500 }}>{item.invoice_no || item.invoiceNo || '-'}</div>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                            <span style={{ color: 'var(--text-primary)', fontSize: '0.85rem', fontWeight: 500 }}>{billNoRaw || '-'}</span>
+                                            {billMatch && (
+                                                <span
+                                                    title={`Bill: ₹${billMatch.billed.toLocaleString('en-IN')} | Paid: ₹${billMatch.paid.toLocaleString('en-IN')} | Balance: ₹${billMatch.balance.toLocaleString('en-IN')}`}
+                                                    style={{
+                                                        fontSize: '0.62rem',
+                                                        fontWeight: 700,
+                                                        padding: '1px 5px',
+                                                        borderRadius: '999px',
+                                                        width: 'fit-content',
+                                                        background: billMatch.status === 'Paid' ? 'rgba(16,185,129,0.16)' : (billMatch.status === 'Partial' ? 'rgba(245,158,11,0.16)' : 'rgba(244,63,94,0.16)'),
+                                                        color: billMatch.status === 'Paid' ? '#34d399' : (billMatch.status === 'Partial' ? '#fbbf24' : '#fb7185')
+                                                    }}
+                                                >
+                                                    {billMatch.status}
+                                                </span>
+                                            )}
+                                        </div>
                                         <div style={{ color: 'var(--text-primary)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: '0.5rem' }}>{itemName}</div>
                                         <div style={{ display: 'flex', flexDirection: 'column', paddingRight: '0.5rem', minWidth: 0 }}>
                                             <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{supplierName}</span>
@@ -777,6 +924,366 @@ const ProcurementDashboard = ({ stockIn = [], purchases = [], summaryData = [], 
 
 
 
+            {/* Supplier Bill & Payment Breakdown Modal Box */}
+            {expandedSupplier && (() => {
+                const selectedEntry = activeSupplierSummary.find(([s]) => s === expandedSupplier);
+                if (!selectedEntry) return null;
+                const [supplierName, stats] = selectedEntry;
+                const fmtRs = (v) => `₹${Math.round(Number(v || 0)).toLocaleString('en-IN')}`;
+                const allBills = paymentViewMode === 'month'
+                    ? (stats.bills || [])
+                    : (allTimeBillsBySupplier.get(supplierName) || []);
+                const paidCount = allBills.filter(b => b.status === 'Paid').length;
+                const partialCount = allBills.filter(b => b.status === 'Partial').length;
+                const unpaidCount = allBills.filter(b => b.status === 'Unpaid').length;
+                const modalBills = supplierModalFilter === 'paid'
+                    ? allBills.filter(b => b.status === 'Paid')
+                    : (supplierModalFilter === 'partial'
+                        ? allBills.filter(b => b.status === 'Partial')
+                        : (supplierModalFilter === 'unpaid'
+                            ? allBills.filter(b => b.status === 'Unpaid')
+                            : allBills));
+                const showBillsTable = paymentViewMode === 'month' || supplierModalView === 'bills';
+
+                return createPortal(
+                    <div
+                        style={{
+                            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+                            backgroundColor: 'rgba(0, 0, 0, 0.72)',
+                            backdropFilter: 'blur(5px)',
+                            zIndex: 9999,
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            padding: '1rem'
+                        }}
+                        onClick={(e) => {
+                            if (e.target === e.currentTarget) setExpandedSupplier(null);
+                        }}
+                    >
+                        <div className="animate-fade-in" style={{
+                            background: 'var(--bg-secondary)',
+                            borderRadius: '1rem',
+                            width: '100%',
+                            maxWidth: 'min(780px, 95vw)',
+                            maxHeight: '85vh',
+                            border: '1px solid rgba(56, 189, 248, 0.3)',
+                            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            overflow: 'hidden',
+                            fontVariantNumeric: 'tabular-nums'
+                        }}>
+                            {/* Header */}
+                            <div style={{
+                                padding: '1.15rem 1.5rem',
+                                background: 'rgba(56, 189, 248, 0.08)',
+                                borderBottom: '1px solid rgba(56, 189, 248, 0.2)',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '1rem'
+                            }}>
+                                <div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                        <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--text-primary)', fontWeight: 700 }}>
+                                            {supplierName}
+                                        </h3>
+                                        <span style={{
+                                            fontSize: '0.72rem',
+                                            fontWeight: 700,
+                                            padding: '2px 8px',
+                                            borderRadius: '999px',
+                                            background: 'rgba(56, 189, 248, 0.18)',
+                                            color: '#38bdf8'
+                                        }}>
+                                            {paymentViewMode === 'month' ? `${periodLabel} Bills` : 'All-Time Ledger'}
+                                        </span>
+                                    </div>
+                                    <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                                        {allBills.length} {allBills.length === 1 ? 'Bill' : 'Bills'} ({paidCount} Paid · {partialCount} Partial · {unpaidCount} Unpaid)
+                                        {paymentViewMode === 'alltime' && ` · ${(stats.payments || []).length} Payment Records`}
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setExpandedSupplier(null)}
+                                    style={{
+                                        background: 'rgba(255,255,255,0.06)',
+                                        border: '1px solid var(--glass-border)',
+                                        color: 'var(--text-primary)',
+                                        width: '32px',
+                                        height: '32px',
+                                        borderRadius: '0.5rem',
+                                        cursor: 'pointer',
+                                        fontSize: '1.25rem',
+                                        lineHeight: 1,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center'
+                                    }}
+                                    title="Close"
+                                >
+                                    &times;
+                                </button>
+                            </div>
+
+                            {/* Summary Strip */}
+                            <div style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(3, 1fr)',
+                                gap: '0.75rem',
+                                padding: '0.9rem 1.5rem',
+                                background: 'rgba(15, 23, 42, 0.5)',
+                                borderBottom: '1px solid var(--glass-border)'
+                            }}>
+                                <div>
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Billed</div>
+                                    <div style={{ fontSize: '1.15rem', fontWeight: 700, color: '#38bdf8', marginTop: '2px' }}>{fmtRs(stats.amount)}</div>
+                                </div>
+                                <div>
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Paid</div>
+                                    <div style={{ fontSize: '1.15rem', fontWeight: 700, color: '#34D399', marginTop: '2px' }}>{fmtRs(stats.paid)}</div>
+                                </div>
+                                <div style={{ textAlign: 'right' }}>
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Balance Due</div>
+                                    <div style={{ fontSize: '1.15rem', fontWeight: 800, color: stats.balance > 0 ? '#f43f5e' : '#34D399', marginTop: '2px' }}>{fmtRs(stats.balance)}</div>
+                                </div>
+                            </div>
+
+                            {/* View & Status Filter Bar */}
+                            <div style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: '0.5rem',
+                                padding: '0.65rem 1.5rem',
+                                borderBottom: '1px solid rgba(255,255,255,0.06)',
+                                background: 'rgba(0,0,0,0.18)'
+                            }}>
+                                {paymentViewMode === 'alltime' && (
+                                    <div style={{ display: 'inline-flex', background: 'rgba(0,0,0,0.3)', borderRadius: '0.45rem', padding: '2px', border: '1px solid rgba(56, 189, 248, 0.25)' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setSupplierModalView('bills')}
+                                            style={{
+                                                padding: '0.25rem 0.65rem',
+                                                borderRadius: '0.35rem',
+                                                border: 'none',
+                                                fontSize: '0.74rem',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                background: supplierModalView === 'bills' ? '#38bdf8' : 'transparent',
+                                                color: supplierModalView === 'bills' ? '#0f172a' : 'var(--text-secondary)'
+                                            }}
+                                        >
+                                            Bills ({allBills.length})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setSupplierModalView('payments')}
+                                            style={{
+                                                padding: '0.25rem 0.65rem',
+                                                borderRadius: '0.35rem',
+                                                border: 'none',
+                                                fontSize: '0.74rem',
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                                background: supplierModalView === 'payments' ? '#38bdf8' : 'transparent',
+                                                color: supplierModalView === 'payments' ? '#0f172a' : 'var(--text-secondary)'
+                                            }}
+                                        >
+                                            Payment History ({(stats.payments || []).length})
+                                        </button>
+                                    </div>
+                                )}
+
+                                {showBillsTable && (
+                                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                        {[
+                                            { id: 'all', label: `All (${allBills.length})`, color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)' },
+                                            { id: 'paid', label: `Paid (${paidCount})`, color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)' },
+                                            { id: 'partial', label: `Partial (${partialCount})`, color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.16)' },
+                                            { id: 'unpaid', label: `Unpaid (${unpaidCount})`, color: '#fb7185', bg: 'rgba(244, 63, 94, 0.16)' }
+                                        ].map(f => (
+                                            <button
+                                                key={f.id}
+                                                type="button"
+                                                onClick={() => setSupplierModalFilter(f.id)}
+                                                style={{
+                                                    padding: '0.28rem 0.68rem',
+                                                    borderRadius: '999px',
+                                                    border: supplierModalFilter === f.id ? `1px solid ${f.color}` : '1px solid rgba(255,255,255,0.1)',
+                                                    background: supplierModalFilter === f.id ? f.bg : 'transparent',
+                                                    color: supplierModalFilter === f.id ? f.color : 'var(--text-secondary)',
+                                                    fontSize: '0.73rem',
+                                                    fontWeight: 600,
+                                                    cursor: 'pointer'
+                                                }}
+                                            >
+                                                {f.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {showBillsTable ? (
+                                <>
+                                    {/* Table Header */}
+                                    <div style={{
+                                        display: 'grid',
+                                        gridTemplateColumns: '1.6fr 90px 1fr 1fr 1fr',
+                                        gap: '0.5rem',
+                                        padding: '0.55rem 1.5rem',
+                                        borderBottom: '1px solid rgba(255,255,255,0.08)',
+                                        background: 'rgba(15, 23, 42, 0.7)',
+                                        fontSize: '0.71rem',
+                                        fontWeight: 700,
+                                        color: 'var(--text-secondary)',
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.03em'
+                                    }}>
+                                        <div>Bill &amp; Payments</div>
+                                        <div style={{ textAlign: 'center' }}>Status</div>
+                                        <div style={{ textAlign: 'right' }}>Billed</div>
+                                        <div style={{ textAlign: 'right' }}>Paid</div>
+                                        <div style={{ textAlign: 'right' }}>Balance</div>
+                                    </div>
+
+                                    {/* Bill Rows */}
+                                    <div className="custom-scrollbar" style={{ overflowY: 'auto', flex: 1 }}>
+                                        {modalBills.length === 0 ? (
+                                            <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                                                No bills match this filter.
+                                            </div>
+                                        ) : (
+                                            modalBills.map((bill, bIdx) => (
+                                                <div
+                                                    key={bill.billKey || bIdx}
+                                                    style={{
+                                                        display: 'grid',
+                                                        gridTemplateColumns: '1.6fr 90px 1fr 1fr 1fr',
+                                                        alignItems: 'start',
+                                                        gap: '0.5rem',
+                                                        padding: '0.75rem 1.5rem',
+                                                        borderBottom: bIdx < modalBills.length - 1 ? '1px solid rgba(255,255,255,0.06)' : 'none',
+                                                        background: bIdx % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.015)',
+                                                        fontSize: '0.84rem'
+                                                    }}
+                                                >
+                                                    <div style={{ minWidth: 0 }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                            <span style={{ fontWeight: 700, color: '#f1f5f9' }}>{bill.billNo}</span>
+                                                            <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>{formatDate(bill.date)}</span>
+                                                        </div>
+                                                        {bill.payments && bill.payments.length > 0 && (
+                                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.35rem' }}>
+                                                                {bill.payments.map((p, pIdx) => (
+                                                                    <span
+                                                                        key={pIdx}
+                                                                        style={{
+                                                                            fontSize: '0.7rem',
+                                                                            color: '#6ee7b7',
+                                                                            background: 'rgba(16, 185, 129, 0.12)',
+                                                                            border: '1px solid rgba(16, 185, 129, 0.28)',
+                                                                            borderRadius: '4px',
+                                                                            padding: '2px 6px',
+                                                                            whiteSpace: 'nowrap'
+                                                                        }}
+                                                                    >
+                                                                        ✓ {fmtRs(p.parsedAmount || p.amount)} · {formatDate(p.parsedDate || p.date)}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div style={{ textAlign: 'center', paddingTop: '1px' }}>
+                                                        <span style={{
+                                                            fontSize: '0.68rem',
+                                                            fontWeight: 700,
+                                                            padding: '2px 8px',
+                                                            borderRadius: '999px',
+                                                            display: 'inline-block',
+                                                            background: bill.status === 'Paid' ? 'rgba(16,185,129,0.18)' : (bill.status === 'Partial' ? 'rgba(245,158,11,0.18)' : 'rgba(244,63,94,0.18)'),
+                                                            color: bill.status === 'Paid' ? '#34d399' : (bill.status === 'Partial' ? '#fbbf24' : '#fb7185')
+                                                        }}>
+                                                            {bill.status}
+                                                        </span>
+                                                    </div>
+                                                    <div style={{ textAlign: 'right', color: '#7dd3fc', fontWeight: 600 }}>{fmtRs(bill.billed)}</div>
+                                                    <div style={{ textAlign: 'right', color: '#34D399', fontWeight: 600 }}>{fmtRs(bill.paid)}</div>
+                                                    <div style={{ textAlign: 'right', color: bill.balance > 0 ? '#fb7185' : '#64748b', fontWeight: 700 }}>{fmtRs(bill.balance)}</div>
+                                                </div>
+                                            ))
+                                        )}
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    {/* All-Time Payment History Table Header */}
+                                    <div style={{
+                                        display: 'grid',
+                                        gridTemplateColumns: '1fr 1.2fr 1fr',
+                                        gap: '0.5rem',
+                                        padding: '0.55rem 1.5rem',
+                                        borderBottom: '1px solid rgba(255,255,255,0.08)',
+                                        background: 'rgba(15, 23, 42, 0.7)',
+                                        fontSize: '0.71rem',
+                                        fontWeight: 700,
+                                        color: 'var(--text-secondary)',
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.03em'
+                                    }}>
+                                        <div>Payment Date</div>
+                                        <div>Bill Reference</div>
+                                        <div style={{ textAlign: 'right' }}>Amount Paid</div>
+                                    </div>
+                                    <div className="custom-scrollbar" style={{ overflowY: 'auto', flex: 1 }}>
+                                        {(stats.payments || []).length === 0 ? (
+                                            <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                                                No payment records found.
+                                            </div>
+                                        ) : (
+                                            [...stats.payments]
+                                                .sort((a, b) => (b.parsedDate || b.date || '').localeCompare(a.parsedDate || a.date || ''))
+                                                .map((pay, i) => {
+                                                    const payBillRef = extractBillRefFromPayment(pay);
+                                                    return (
+                                                        <div
+                                                            key={i}
+                                                            style={{
+                                                                display: 'grid',
+                                                                gridTemplateColumns: '1fr 1.2fr 1fr',
+                                                                alignItems: 'center',
+                                                                gap: '0.5rem',
+                                                                padding: '0.65rem 1.5rem',
+                                                                borderBottom: i < stats.payments.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none',
+                                                                fontSize: '0.84rem'
+                                                            }}
+                                                        >
+                                                            <div style={{ color: 'var(--text-primary)' }}>{formatDate(pay.parsedDate || pay.date)}</div>
+                                                            <div>
+                                                                {payBillRef ? (
+                                                                    <span style={{ fontSize: '0.72rem', padding: '2px 7px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.16)', color: '#7dd3fc', fontWeight: 600 }}>
+                                                                        Ref: {payBillRef}
+                                                                    </span>
+                                                                ) : (
+                                                                    <span style={{ fontSize: '0.74rem', color: '#64748b' }}>—</span>
+                                                                )}
+                                                            </div>
+                                                            <div style={{ textAlign: 'right', color: '#34D399', fontWeight: 700 }}>{fmtRs(pay.parsedAmount || 0)}</div>
+                                                        </div>
+                                                    );
+                                                })
+                                        )}
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    </div>,
+                    document.body
+                );
+            })()}
         </div>
     );
 };

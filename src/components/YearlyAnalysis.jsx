@@ -196,6 +196,8 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
     const [overrideError, setOverrideError] = React.useState('');
     const [carryBusyKey, setCarryBusyKey] = React.useState(null);
     const [payoutStatusBusyKey, setPayoutStatusBusyKey] = React.useState(null);
+    const [partialInputs, setPartialInputs] = React.useState({});
+    const [partialBusyKey, setPartialBusyKey] = React.useState(null);
     const [profitBanner, setProfitBanner] = React.useState(null);
     const [customerFilterQuery, setCustomerFilterQuery] = React.useState('');
     const [showClassificationModal, setShowClassificationModal] = React.useState(false);
@@ -633,6 +635,88 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
             setProfitBanner({ type: 'error', text: `Failed to mark paid: ${err.message}` });
         } finally {
             setPayoutStatusBusyKey(null);
+        }
+    };
+
+    const handleSavePartialPayout = async (stakeholder, monthYear, mProfit, existingPayout, rawInputValue, effectivePendingAmount) => {
+        const key = `${stakeholder.id}-${monthYear}`;
+        const parsedAmt = parseFloat(String(rawInputValue ?? '').replace(/,/g, ''));
+        if (isNaN(parsedAmt) || parsedAmt < 0) {
+            setProfitBanner({ type: 'error', text: 'Please enter a valid non-negative partial payment amount.' });
+            return;
+        }
+        setPartialBusyKey(key);
+        setProfitBanner(null);
+        try {
+            const pct = parseFloat(stakeholder.default_percent) || 0;
+            const partialAmount = Number(parsedAmt.toFixed(2));
+            const nowIso = partialAmount > 0 ? new Date().toISOString() : null;
+
+            const fullPayload = {
+                status: 'pending',
+                amount: partialAmount,
+                is_frozen: false,
+                stakeholder_percent: pct,
+                net_profit_at_payout: Number((mProfit || 0).toFixed(2)),
+                paid_at: nowIso
+            };
+
+            let res;
+            const hasCarryAdj = Math.abs(Number(existingPayout?.carry_forward_adjustment || 0)) >= 0.01;
+            if (partialAmount === 0 && existingPayout && !hasCarryAdj) {
+                res = await supabase.from('profit_payouts').delete().eq('id', existingPayout.id);
+            } else if (existingPayout) {
+                res = await supabase.from('profit_payouts').update(fullPayload).eq('id', existingPayout.id);
+            } else if (partialAmount > 0) {
+                res = await supabase.from('profit_payouts').insert({
+                    stakeholder_id: stakeholder.id,
+                    month_year: monthYear,
+                    ...fullPayload
+                });
+            } else {
+                res = { error: null };
+            }
+
+            if (res.error && (res.error.message?.includes('column') || res.error.code === '42703' || res.error.code === 'PGRST204')) {
+                const legacyPayload = { status: 'pending', amount: partialAmount, paid_at: nowIso };
+                if (existingPayout) {
+                    res = await supabase.from('profit_payouts').update(legacyPayload).eq('id', existingPayout.id);
+                } else {
+                    res = await supabase.from('profit_payouts').insert({
+                        stakeholder_id: stakeholder.id,
+                        month_year: monthYear,
+                        ...legacyPayload
+                    });
+                }
+            }
+
+            if (res.error) throw res.error;
+
+            await logProfitHubAction('Partial Payout Recorded', {
+                month: monthYear,
+                stakeholder: stakeholder.name,
+                partial_paid_amount: partialAmount,
+                actual_share: Number((effectivePendingAmount || 0).toFixed(2)),
+                remaining_balance: Number(((effectivePendingAmount || 0) - partialAmount).toFixed(2))
+            });
+
+            setPartialInputs(prev => {
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
+
+            setProfitBanner({
+                type: 'success',
+                text: partialAmount > 0
+                    ? `Saved partial payout of ${formatCurrency(partialAmount)} for ${stakeholder.name} (${monthYear}). Remaining: ${formatCurrency((effectivePendingAmount || 0) - partialAmount)}.`
+                    : `Cleared partial payout for ${stakeholder.name} (${monthYear}).`
+            });
+            await fetchProfitHubData();
+        } catch (err) {
+            setProfitBanner({ type: 'error', text: `Failed to save partial payout: ${err.message}` });
+        } finally {
+            setPartialBusyKey(null);
         }
     };
 
@@ -3027,9 +3111,13 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                                                 totalUnresolvedVariance += remainingVariance;
                                             }
                                         } else {
-                                            stakeholderStats[idx].pending += effectivePendingAmount;
+                                            const partialPaidAmount = (p && Number(p.amount || 0) > 0 && p.paid_at) ? Number(p.amount) : 0;
+                                            const remainingPending = effectivePendingAmount - partialPaidAmount;
+                                            stakeholderStats[idx].paid += partialPaidAmount;
+                                            stakeholderStats[idx].pending += remainingPending;
                                             stakeholderStats[idx].total += effectivePendingAmount;
-                                            totalPending += effectivePendingAmount;
+                                            totalPaid += partialPaidAmount;
+                                            totalPending += remainingPending;
                                         }
                                     });
                                 });
@@ -3228,11 +3316,62 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                                                                                                 </button>
                                                                                             )}
                                                                                         </div>
-                                                                                    ) : (
+                                                                                    ) : (() => {
+                                                                                        const partialPaidAmount = (p && Number(p.amount || 0) > 0 && p.paid_at) ? Number(p.amount) : 0;
+                                                                                        const remainingBal = effectivePendingAmount - partialPaidAmount;
+                                                                                        const isPartialBusy = partialBusyKey === cellKey;
+                                                                                        const inputVal = partialInputs[cellKey] !== undefined
+                                                                                            ? partialInputs[cellKey]
+                                                                                            : (partialPaidAmount > 0 ? String(partialPaidAmount) : '');
+
+                                                                                        return (
                                                                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                                                                                             <div style={{ color: effectivePendingAmount < 0 ? '#ef4444' : '#3b82f6', fontWeight: 700 }}>
                                                                                                 {formatCurrency(effectivePendingAmount)}
                                                                                             </div>
+                                                                                            {partialPaidAmount > 0 && (
+                                                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                                                                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', width: 'fit-content' }}>
+                                                                                                        <span
+                                                                                                            title={p?.paid_at ? `Partial payout recorded on ${new Date(p.paid_at).toLocaleDateString('en-IN')}` : 'Partial payout recorded'}
+                                                                                                            style={{
+                                                                                                                display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+                                                                                                                width: 'fit-content',
+                                                                                                                padding: '0.1rem 0.42rem', borderRadius: '4px',
+                                                                                                                background: 'rgba(245, 158, 11, 0.16)', border: '1px solid rgba(245, 158, 11, 0.35)',
+                                                                                                                color: '#fbbf24', fontSize: '0.63rem', fontWeight: 700
+                                                                                                            }}
+                                                                                                        >
+                                                                                                            Partial Paid: {formatCurrency(partialPaidAmount)}
+                                                                                                        </span>
+                                                                                                        {isAdmin && (
+                                                                                                            <button
+                                                                                                                type="button"
+                                                                                                                disabled={isPartialBusy}
+                                                                                                                title="Delete / clear partial payout"
+                                                                                                                onClick={() => handleSavePartialPayout(s, monthYear, mProfit, p, '0', effectivePendingAmount)}
+                                                                                                                style={{
+                                                                                                                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                                                                                                                    padding: '0.08rem 0.32rem',
+                                                                                                                    borderRadius: '4px',
+                                                                                                                    background: 'rgba(239, 68, 68, 0.16)',
+                                                                                                                    border: '1px solid rgba(239, 68, 68, 0.4)',
+                                                                                                                    color: '#fca5a5',
+                                                                                                                    fontSize: '0.68rem',
+                                                                                                                    fontWeight: 800,
+                                                                                                                    lineHeight: 1.1,
+                                                                                                                    cursor: isPartialBusy ? 'wait' : 'pointer'
+                                                                                                                }}
+                                                                                                            >
+                                                                                                                &times;
+                                                                                                            </button>
+                                                                                                        )}
+                                                                                                    </div>
+                                                                                                    <span style={{ fontSize: '0.65rem', color: remainingBal > 0.5 ? '#fda4af' : '#34d399', fontWeight: 700 }}>
+                                                                                                        Bal: {formatCurrency(remainingBal)}
+                                                                                                    </span>
+                                                                                                </div>
+                                                                                            )}
                                                                                             {Math.abs(carryAdj) >= 0.01 && (
                                                                                                 <span
                                                                                                     title={p?.carry_forward_notes || 'Carry-forward adjustment from prior closed/paid month'}
@@ -3248,25 +3387,69 @@ const YearlyAnalysis = ({ selectedYear, selectedMonth = 'Overall', transactions 
                                                                                                 </span>
                                                                                             )}
                                                                                             {isAdmin ? (
-                                                                                                <button
-                                                                                                    disabled={isStatusBusy}
-                                                                                                    onClick={() => handleMarkPayoutPaid(s, monthYear, mProfit, p, effectivePendingAmount)}
-                                                                                                    style={{
-                                                                                                        display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
-                                                                                                        width: 'fit-content',
-                                                                                                        padding: '0.2rem 0.55rem', borderRadius: '4px',
-                                                                                                        background: 'rgba(59, 130, 246, 0.14)', border: '1px solid rgba(59, 130, 246, 0.35)',
-                                                                                                        color: '#60a5fa', fontSize: '0.66rem', fontWeight: 700,
-                                                                                                        cursor: isStatusBusy ? 'wait' : 'pointer'
-                                                                                                    }}
-                                                                                                >
-                                                                                                    {isStatusBusy ? 'Freezing...' : 'Mark Paid & Freeze'}
-                                                                                                </button>
+                                                                                                <>
+                                                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.1rem' }}>
+                                                                                                        <input
+                                                                                                            type="number"
+                                                                                                            min="0"
+                                                                                                            step="any"
+                                                                                                            placeholder="Paid ₹..."
+                                                                                                            value={inputVal}
+                                                                                                            onChange={(e) => setPartialInputs(prev => ({ ...prev, [cellKey]: e.target.value }))}
+                                                                                                            style={{
+                                                                                                                width: '86px',
+                                                                                                                padding: '0.22rem 0.4rem',
+                                                                                                                borderRadius: '4px',
+                                                                                                                border: '1px solid var(--glass-border)',
+                                                                                                                background: 'rgba(0,0,0,0.28)',
+                                                                                                                color: 'var(--text-primary)',
+                                                                                                                fontSize: '0.7rem',
+                                                                                                                fontWeight: 600,
+                                                                                                                outline: 'none'
+                                                                                                            }}
+                                                                                                        />
+                                                                                                        <button
+                                                                                                            type="button"
+                                                                                                            disabled={isPartialBusy}
+                                                                                                            onClick={() => handleSavePartialPayout(s, monthYear, mProfit, p, inputVal === '' ? '0' : inputVal, effectivePendingAmount)}
+                                                                                                            style={{
+                                                                                                                padding: '0.22rem 0.45rem',
+                                                                                                                borderRadius: '4px',
+                                                                                                                background: 'rgba(245, 158, 11, 0.18)',
+                                                                                                                border: '1px solid rgba(245, 158, 11, 0.4)',
+                                                                                                                color: '#fbbf24',
+                                                                                                                fontSize: '0.66rem',
+                                                                                                                fontWeight: 700,
+                                                                                                                cursor: isPartialBusy ? 'wait' : 'pointer',
+                                                                                                                whiteSpace: 'nowrap'
+                                                                                                            }}
+                                                                                                        >
+                                                                                                            {isPartialBusy ? '...' : 'Save'}
+                                                                                                        </button>
+                                                                                                    </div>
+                                                                                                    <button
+                                                                                                        disabled={isStatusBusy}
+                                                                                                        onClick={() => handleMarkPayoutPaid(s, monthYear, mProfit, p, effectivePendingAmount)}
+                                                                                                        style={{
+                                                                                                            display: 'inline-flex', alignItems: 'center', gap: '0.25rem',
+                                                                                                            width: 'fit-content',
+                                                                                                            padding: '0.2rem 0.55rem', borderRadius: '4px',
+                                                                                                            background: 'rgba(59, 130, 246, 0.14)', border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                                                                            color: '#60a5fa', fontSize: '0.66rem', fontWeight: 700,
+                                                                                                            cursor: isStatusBusy ? 'wait' : 'pointer'
+                                                                                                        }}
+                                                                                                    >
+                                                                                                        {isStatusBusy ? 'Freezing...' : 'Mark Paid & Freeze'}
+                                                                                                    </button>
+                                                                                                </>
                                                                                             ) : (
-                                                                                                <span style={{ fontSize: '0.64rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Pending</span>
+                                                                                                <span style={{ fontSize: '0.64rem', color: partialPaidAmount > 0 ? '#fbbf24' : 'var(--text-secondary)', fontWeight: 600 }}>
+                                                                                                    {partialPaidAmount > 0 ? 'Partially Paid' : 'Pending'}
+                                                                                                </span>
                                                                                             )}
                                                                                         </div>
-                                                                                    )}
+                                                                                        );
+                                                                                    })()}
                                                                                 </td>
                                                                             );
                                                                         })}

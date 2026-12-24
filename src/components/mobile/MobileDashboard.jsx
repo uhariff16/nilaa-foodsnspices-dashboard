@@ -13,6 +13,18 @@ const MobileDashboard = ({ data, filteredTransactions, filteredCustomers, select
     // Helpers
     const formatCurrency = (val) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val);
 
+    const extractKgFromItemName = (name) => {
+        if (!name) return 1;
+        const lowerName = name.toLowerCase();
+        const kgMatch = lowerName.match(/([\d.]+)\s*kg/);
+        if (kgMatch) return parseFloat(kgMatch[1]);
+        const gmMatch = lowerName.match(/([\d.]+)\s*g(?:m|rams?)?\b/);
+        if (gmMatch) return parseFloat(gmMatch[1]) / 1000;
+        const ltrMatch = lowerName.match(/([\d.]+)\s*ltr/);
+        if (ltrMatch) return parseFloat(ltrMatch[1]);
+        return 1;
+    };
+
     // --- Calculations ---
     const stats = useMemo(() => {
         let sales = 0;
@@ -197,6 +209,22 @@ const MobileDashboard = ({ data, filteredTransactions, filteredCustomers, select
         const isMatch = (dateStr) => dateStr && dateStr.startsWith(targetPrefix);
         const isNextMonthMatch = (dateStr) => nextMonthPrefix && dateStr && dateStr.startsWith(nextMonthPrefix);
 
+        // Find maximum production date in the current selected month to align sales deductions for in-progress months
+        let maxProdDate = null;
+        if (productionData) {
+            const dates = [
+                ...(productionData.stockIn || []),
+                ...(productionData.preProduction || []),
+                ...(productionData.postProduction || [])
+            ]
+                .filter(i => isMatch(i.date))
+                .map(i => i.date);
+            if (dates.length > 0) {
+                dates.sort();
+                maxProdDate = dates[dates.length - 1];
+            }
+        }
+
         const addToStat = (statObj, type, weight) => {
             if (type === 'open') statObj.open += weight;
             else if (type === 'in') statObj.in += weight;
@@ -205,23 +233,20 @@ const MobileDashboard = ({ data, filteredTransactions, filteredCustomers, select
         };
 
         const classifyAndAdd = (name, weight, type) => {
-            // Raw
-            if (name.includes('GINGER') && !name.includes('PASTE') && !name.includes('PEELED') && !name.includes('PROCESSED') && !name.includes('CLEANED')) {
-                addToStat(ginger, type, weight);
-            } else if (name.includes('GARLIC') && !name.includes('PASTE') && !name.includes('PEELED') && !name.includes('PROCESSED') && !name.includes('CLEANED')) {
-                addToStat(garlic, type, weight);
-            }
-            // Peeled
-            else if (name.includes('GINGER') && (name.includes('PEELED') || name.includes('PROCESSED') || name.includes('CLEANED')) && !name.includes('PASTE')) {
-                addToStat(gingerPeeled, type, weight);
-            } else if (name.includes('GARLIC') && (name.includes('PEELED') || name.includes('PROCESSED') || name.includes('CLEANED')) && !name.includes('PASTE')) {
-                addToStat(garlicPeeled, type, weight);
-            }
-            // Paste
-            else if (name.includes('PASTE')) {
-                if (name.includes('GINGER') && !name.includes('GARLIC')) addToStat(gingerPaste, type, weight);
-                else if (name.includes('GARLIC') && !name.includes('GINGER')) addToStat(garlicPaste, type, weight);
+            const uName = (name || '').trim().toUpperCase();
+            // Paste (checks PASTE or explicit G&G finished products like BTL, POUCH, PACKET, WITHOUT)
+            if (uName.includes('PASTE') || (uName.includes('GINGER') && uName.includes('GARLIC') && (uName.includes('BTL') || uName.includes('POUCH') || uName.includes('PACKET') || uName.includes('WITHOUT')))) {
+                if (uName.includes('GINGER') && !uName.includes('GARLIC')) addToStat(gingerPaste, type, weight);
+                else if (uName.includes('GARLIC') && !uName.includes('GINGER')) addToStat(garlicPaste, type, weight);
                 else addToStat(paste, type, weight);
+            } else if (uName.includes('GINGER') && (uName.includes('PEELED') || uName.includes('PROCESSED') || uName.includes('CLEANED'))) {
+                addToStat(gingerPeeled, type, weight);
+            } else if (uName.includes('GARLIC') && (uName.includes('PEELED') || uName.includes('PROCESSED') || uName.includes('CLEANED'))) {
+                addToStat(garlicPeeled, type, weight);
+            } else if (uName.includes('GINGER')) {
+                addToStat(ginger, type, weight);
+            } else if (uName.includes('GARLIC')) {
+                addToStat(garlic, type, weight);
             }
         };
 
@@ -247,8 +272,16 @@ const MobileDashboard = ({ data, filteredTransactions, filteredCustomers, select
         });
 
         // 5. Process Sales
-        salesData.allSales.forEach(item => {
-            classifyAndAdd((item.name || item.item_name || '').toUpperCase(), parseFloat(item.parsedQty || item.quantity || 0), 'out');
+        (salesData?.allSales || []).forEach(item => {
+            if (item.invoiceNo === 'TOTAL' || (item.name || item.item_name || '').toUpperCase() === 'TOTAL') return;
+            const dateStr = item.parsedDate || item.date;
+            if (maxProdDate && dateStr && dateStr > maxProdDate) return;
+            const rawName = item.name || item.item_name || '';
+            const qty = parseFloat(item.parsedQty || item.quantity || 0);
+            if (qty > 0) {
+                const kgMultiplier = extractKgFromItemName(rawName);
+                classifyAndAdd(rawName, qty * kgMultiplier, 'out');
+            }
         });
 
         const close = (obj) => obj.open + obj.in - obj.out;

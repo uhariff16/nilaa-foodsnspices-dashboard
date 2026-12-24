@@ -108,17 +108,21 @@ export const normalizeReportingPeriod = (dateOrSheetName) => {
         return `${isoMatch[1]}-${isoMatch[2]}-01`;
     }
 
-    // Check if Month Year e.g. "Sep 2026" or "September 2026"
+    // Check if Month Year e.g. "Sep 2026", "Nov-26", "November 2026", "Nov 26"
     const monthMap = {
         jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
         jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12'
     };
-    const parts = str.split(/[\s_-]+/);
+    const parts = str.split(/[\s_.-]+/);
     let m = null, y = null;
     parts.forEach(p => {
         const pLower = p.toLowerCase();
         if (monthMap[pLower.slice(0, 3)]) m = monthMap[pLower.slice(0, 3)];
         if (/^\d{4}$/.test(p)) y = p;
+        else if (/^\d{2}$/.test(p) && !y) {
+            const num = parseInt(p, 10);
+            y = num >= 70 ? `19${p}` : `20${p}`;
+        }
     });
 
     if (m && y) return `${y}-${m}-01`;
@@ -221,6 +225,16 @@ export const classifyReconciliationRecords = ({
         if (r.source_lineage && r.source_lineage.includes(`::${cleanWs}`)) return true;
         if (r.remarks && r.remarks.includes(`Sheet: ${cleanWs}`)) return true;
         if (!r.source_lineage && !r.remarks) return true;
+
+        // Date/Month Normalization: handle equivalent sheet tab names (e.g. 'Nov-26', 'Nov 2026', 'Nov 26', 'November 2026')
+        const wsPeriod = normalizeReportingPeriod(cleanWs);
+        if (wsPeriod) {
+            if (r.date && normalizeReportingPeriod(r.date) === wsPeriod) return true;
+            const remarksMatch = r.remarks ? r.remarks.match(/Sheet:\s*([^,\n;]+)/) : null;
+            if (remarksMatch && normalizeReportingPeriod(remarksMatch[1]) === wsPeriod) return true;
+            const lineageSheet = r.source_lineage ? r.source_lineage.split('::')[1] : null;
+            if (lineageSheet && normalizeReportingPeriod(lineageSheet) === wsPeriod) return true;
+        }
         return false;
     };
     const activeDbRows = existingDbRows.filter(r => isManaged(r) && matchesWorksheet(r, worksheetScope) && r.status !== 'approved_deleted' && r.is_deleted !== true);
@@ -272,7 +286,17 @@ export const classifyReconciliationRecords = ({
 
         // PASS 2: Exact Weight AND Remarks matching with Group-Level Ambiguity Protection
         // Group remaining unmatched by exact weight and normalized remarks
-        const getBatchKey = (row) => `${Number(row.weight).toFixed(4)}::${(row.remarks || '').trim()}`;
+        const normalizeRemarks = (rem) => {
+            if (!rem) return '';
+            const str = String(rem).trim();
+            const match = str.match(/^Sheet:\s*(.+)$/i);
+            if (match) {
+                const period = normalizeReportingPeriod(match[1]);
+                if (period) return `Sheet:${period}`;
+            }
+            return str;
+        };
+        const getBatchKey = (row) => `${Number(row.weight).toFixed(4)}::${normalizeRemarks(row.remarks)}`;
         
         const inboundBatchMap = new Map();
         inboundGroup.filter(r => !r.matched).forEach(r => {

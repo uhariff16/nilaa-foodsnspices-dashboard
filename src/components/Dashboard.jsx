@@ -6,7 +6,7 @@ import Charts from './Charts';
 import ItemAnalysis from './ItemAnalysis';
 import TransactionTable from './TransactionTable';
 import SalesSummaryTable from './SalesSummaryTable';
-import { Menu, RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown, Lock } from 'lucide-react';
+import { Menu, RefreshCw, RotateCw, Download, LayoutDashboard, Package, Users, User, Settings, Receipt, Wallet, Search, List, BarChart2, Factory, DollarSign, CreditCard, ShoppingCart, Activity, Moon, Sun, Upload, Filter, ShoppingBag, Layers, IndianRupee, LogOut, Calculator, Leaf, Tag, TrendingUp, TrendingDown, Clock, Target, Check, Briefcase, ChevronDown, ChevronRight, AlertTriangle, AlertCircle, X, ShieldAlert, Sparkles, Info, ArrowUpDown, ArrowUp, ArrowDown, Lock, Scale } from 'lucide-react';
 import { isoDateToMonthYear } from '../utils/monthlyClosingUtils';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -25,6 +25,7 @@ const YearlyAnalysis = lazy(() => import('./YearlyAnalysis'));
 const BatchManager = lazy(() => import('./BatchManager'));
 const CustomerInsights = lazy(() => import('./CustomerInsights'));
 const InvestmentsDashboard = lazy(() => import('./InvestmentsDashboard'));
+const PayableReconciliationDashboard = lazy(() => import('./PayableReconciliationDashboard'));
 
 const TabLoadingFallback = () => (
     <div className="glass-panel" style={{ padding: '3rem 1.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>
@@ -3114,9 +3115,9 @@ const Dashboard = (props) => {
                             }}
                             style={{
                                 background: 'none', border: 'none', padding: isMobile ? '0.6rem 0.5rem' : '0.5rem 0', minHeight: '44px', minWidth: '44px', flexShrink: 0,
-                                color: ['ytd', 'profitHub', 'investments'].includes(activeTab) ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                                borderBottom: ['ytd', 'profitHub', 'investments'].includes(activeTab) ? '2px solid var(--accent-primary)' : '2px solid transparent',
-                                cursor: 'pointer', fontSize: '1rem', fontWeight: ['ytd', 'profitHub', 'investments'].includes(activeTab) ? 600 : 400,
+                                color: ['ytd', 'profitHub', 'investments', 'payableRecon'].includes(activeTab) ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                                borderBottom: ['ytd', 'profitHub', 'investments', 'payableRecon'].includes(activeTab) ? '2px solid var(--accent-primary)' : '2px solid transparent',
+                                cursor: 'pointer', fontSize: '1rem', fontWeight: ['ytd', 'profitHub', 'investments', 'payableRecon'].includes(activeTab) ? 600 : 400,
                                 display: 'flex', alignItems: 'center', gap: '0.25rem'
                             }}
                         >
@@ -3250,6 +3251,33 @@ const Dashboard = (props) => {
                                                     </div>
                                                 </button>
                                             )}
+                                            {(isAdmin || hasPermission('dashboard.profitHub')) && (
+                                                <button
+                                                    onClick={() => { setActiveTab('payableRecon'); setShowExecutiveMenu(false); }}
+                                                    style={{
+                                                        background: activeTab === 'payableRecon' ? 'rgba(59, 130, 246, 0.15)' : 'var(--glass-highlight)',
+                                                        border: `1px solid ${activeTab === 'payableRecon' ? '#3b82f6' : 'var(--glass-border)'}`,
+                                                        borderRadius: '0.75rem',
+                                                        padding: '0.9rem 1rem',
+                                                        color: activeTab === 'payableRecon' ? '#3b82f6' : 'var(--text-primary)',
+                                                        fontWeight: activeTab === 'payableRecon' ? 600 : 500,
+                                                        cursor: 'pointer',
+                                                        textAlign: 'left',
+                                                        fontSize: '0.95rem',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.75rem',
+                                                        minHeight: '48px',
+                                                        transition: 'all 0.2s'
+                                                    }}
+                                                >
+                                                    <Scale size={20} color="#38bdf8" />
+                                                    <div>
+                                                        <div style={{ fontWeight: 600 }}>Payable &amp; Cash Recon</div>
+                                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>Supplier backlog &amp; cash-backed profit check</div>
+                                                    </div>
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
                                 </div>
@@ -3343,6 +3371,30 @@ const Dashboard = (props) => {
                                             >
                                                 <Briefcase size={16} />
                                                 Investments
+                                            </button>
+                                        )}
+                                        {(isAdmin || hasPermission('dashboard.profitHub')) && (
+                                            <button
+                                                onClick={() => { setActiveTab('payableRecon'); setShowExecutiveMenu(false); }}
+                                                style={{
+                                                    background: activeTab === 'payableRecon' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                                    border: 'none',
+                                                    borderRadius: '0.5rem',
+                                                    padding: '0.6rem 1rem',
+                                                    color: activeTab === 'payableRecon' ? '#3b82f6' : 'var(--text-primary)',
+                                                    fontWeight: activeTab === 'payableRecon' ? 600 : 400,
+                                                    cursor: 'pointer',
+                                                    textAlign: 'left',
+                                                    fontSize: '0.9rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.5rem',
+                                                    whiteSpace: 'nowrap',
+                                                    transition: 'all 0.2s'
+                                                }}
+                                            >
+                                                <Scale size={16} />
+                                                Payable &amp; Cash Recon
                                             </button>
                                         )}
                                     </div>
@@ -5605,6 +5657,22 @@ const Dashboard = (props) => {
             {
                 activeTab === 'investments' && (isAdmin || hasPermission('dashboard.investments')) && (
                     <InvestmentsDashboard isAdmin={isAdmin} canWrite={isAdmin || hasPermission('dashboard.investments.write')} />
+                )
+            }
+
+            {/* [NEW] Separate Payable & Cash Reconciliation Page */}
+            {
+                activeTab === 'payableRecon' && (isAdmin || hasPermission('dashboard.profitHub')) && (
+                    <PayableReconciliationDashboard
+                        purchases={props.purchaseData || []}
+                        supplierPayments={props.supplierPayments || []}
+                        selectedMonth={selectedMonth}
+                        selectedYear={selectedYear}
+                        currentMonthProfit={currentMonthProfit}
+                        prevMonthProfit={prevMonthProfit}
+                        customerBalance={customerBalanceTotal}
+                        lastMonthPaidProfit={lastMonthPaidProfit}
+                    />
                 )
             }
             </Suspense>
